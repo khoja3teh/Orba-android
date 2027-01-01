@@ -60,6 +60,8 @@ class LocalRepository(context: Context) {
             put("ttsBaseUrl", s.ttsBaseUrl)
             put("sttEngine", s.sttEngine.name)
             put("whisperModel", s.whisperModel)
+            put("voiceBeamVariant", s.voiceBeamVariant.name)
+            put("voiceCallDarkTheme", s.voiceCallDarkTheme)
             put("handsfree", s.handsfree)
             put("tutorModeDefault", s.tutorModeDefault)
             put("speechSpeed", s.speechSpeed.toDouble())
@@ -134,8 +136,10 @@ class LocalRepository(context: Context) {
         val defaultTts = if (provider == AiProvider.GROQ) TtsEngine.GROQ_ORPHEUS else TtsEngine.ANDROID_LOCAL
         val ttsEngine = runCatching { TtsEngine.valueOf(sObj.optString("ttsEngine", defaultTts.name)) }
             .getOrDefault(defaultTts)
-        val sttEngine = runCatching { SttEngine.valueOf(sObj.optString("sttEngine", SttEngine.ANDROID_NATIVE.name)) }
-            .getOrDefault(SttEngine.ANDROID_NATIVE)
+        val sttEngine = runCatching { SttEngine.valueOf(sObj.optString("sttEngine", SttEngine.GROQ_WHISPER.name)) }
+            .getOrDefault(SttEngine.GROQ_WHISPER)
+        val beamVariant = runCatching { VoiceBeamVariant.valueOf(sObj.optString("voiceBeamVariant", VoiceBeamVariant.COLORFUL.name)) }
+            .getOrDefault(VoiceBeamVariant.COLORFUL)
 
         val settings = AppSettings(
             persona = persona,
@@ -150,6 +154,8 @@ class LocalRepository(context: Context) {
             ttsBaseUrl = sObj.optString("ttsBaseUrl", ""),
             sttEngine = sttEngine,
             whisperModel = sObj.optString("whisperModel", "whisper-large-v3-turbo"),
+            voiceBeamVariant = beamVariant,
+            voiceCallDarkTheme = sObj.optBoolean("voiceCallDarkTheme", true),
             handsfree = sObj.optBoolean("handsfree", false),
             tutorModeDefault = sObj.optBoolean("tutorModeDefault", true),
             speechSpeed = sObj.optDouble("speechSpeed", 1.0).toFloat().coerceIn(0.6f, 1.5f),

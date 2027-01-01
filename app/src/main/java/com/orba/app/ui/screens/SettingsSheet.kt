@@ -393,6 +393,48 @@ fun SettingsBottomSheet(
                 }
             }
 
+            
+            // VoiceBeam Glow Theme Picker (voice-glow presets)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = SurfaceCard
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("VoiceBeam Glow Effect", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VoiceBeamVariant.entries.forEach { variant ->
+                            FilterChip(
+                                selected = settings.voiceBeamVariant == variant,
+                                onClick = { onUpdateSettings { it.copy(voiceBeamVariant = variant) } },
+                                label = { Text(variant.displayName, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Dark Voice Call Screen", fontWeight = FontWeight.SemiBold)
+                            Text("Makes the luminous VoiceBeam glow pop", fontSize = 12.sp, color = TextMuted)
+                        }
+                        Switch(
+                            checked = settings.voiceCallDarkTheme,
+                            onCheckedChange = { v -> onUpdateSettings { it.copy(voiceCallDarkTheme = v) } }
+                        )
+                    }
+                }
+            }
+
             // 5. Conversation Toggles & Speed
             Surface(
                 shape = RoundedCornerShape(20.dp),

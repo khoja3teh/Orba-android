@@ -1,13 +1,14 @@
 package com.orba.app.speech
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,14 +22,17 @@ import com.orba.app.model.PersonaId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 class SpeechEngine(private val context: Context) {
 
@@ -41,21 +45,16 @@ class SpeechEngine(private val context: Context) {
     private var audioPlayThread: Thread? = null
     private val audioStopFlag = AtomicBoolean(false)
 
-    private var mediaRecorder: MediaRecorder? = null
-    private var recordingFile: File? = null
-    private var isRecordingWhisper = false
-
-    // Fast VAD state for Handsfree Whisper mode
-    private var vadEnabled = false
-    private var vadOnAutoStop: ((File) -> Unit)? = null
-    private var vadOnSilenceRestart: (() -> Unit)? = null
-    private var vadStartMs = 0L
-    private var vadSpeechDetected = false
-    private var vadFirstSpeechMs = 0L
-    private var vadConsecutiveSpeechTicks = 0
-    private var vadLastSpeechMs = 0L
-    private var vadNoiseFloor = 500f
-    private var vadCalibrationSamples = 0
+    // Ultra-fast AudioRecord PCM recorder + real-time 20ms VAD
+    private var audioRecord: AudioRecord? = null
+    private var recordThread: Thread? = null
+    private val recordStopFlag = AtomicBoolean(false)
+    @Volatile private var isRecordingPcm = false
+    private val pcmLock = Any()
+    private var capturedPcm = ByteArrayOutputStream(65536)
+    private var activeRecordOutputFile: File? = null
+    // Persist ambient noise floor across turns so zero calibration wait is needed!
+    @Volatile private var persistedNoiseFloor = 380f
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -84,79 +83,6 @@ class SpeechEngine(private val context: Context) {
         }
     }
 
-    private val amplitudePoller = object : Runnable {
-        override fun run() {
-            if (!isRecordingWhisper) return
-            val amp = runCatching { mediaRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
-            _audioLevel.value = (amp / 12000f).coerceIn(0f, 1f)
-
-            if (vadEnabled) {
-                val now = System.currentTimeMillis()
-                val elapsed = now - vadStartMs
-
-                // Fast 220ms ambient noise calibration
-                if (elapsed < 220L) {
-                    if (amp > 0) {
-                        vadNoiseFloor = if (vadCalibrationSamples == 0) {
-                            amp.toFloat()
-                        } else {
-                            (vadNoiseFloor * 0.7f) + (amp * 0.3f)
-                        }
-                        vadCalibrationSamples++
-                    }
-                } else {
-                    val clampedFloor = vadNoiseFloor.coerceIn(200f, 2000f)
-                    val speechStartThreshold = maxOf(1050f, clampedFloor * 2.0f)
-                    val speechHoldThreshold = maxOf(680f, clampedFloor * 1.35f)
-
-                    if (!vadSpeechDetected) {
-                        if (amp >= speechStartThreshold) {
-                            vadConsecutiveSpeechTicks++
-                            if (vadConsecutiveSpeechTicks >= 2) {
-                                vadSpeechDetected = true
-                                vadFirstSpeechMs = now
-                                vadLastSpeechMs = now
-                                _vadHearingSpeech.value = true
-                            }
-                        } else {
-                            vadConsecutiveSpeechTicks = 0
-                            if (amp > 0 && amp < speechStartThreshold) {
-                                vadNoiseFloor = (vadNoiseFloor * 0.94f) + (amp * 0.06f)
-                            }
-                            if (elapsed > 22000L) {
-                                val cb = vadOnSilenceRestart
-                                stopRecordingForWhisperImmediate()
-                                cb?.invoke()
-                                return
-                            }
-                        }
-                    } else {
-                        if (amp >= speechHoldThreshold) {
-                            vadLastSpeechMs = now
-                        }
-                        val silenceMs = now - vadLastSpeechMs
-                        val spokenDuration = vadLastSpeechMs - vadFirstSpeechMs
-                        // Snappy 780ms silence cutoff (950ms if utterance is still very short)
-                        val silenceTarget = if (spokenDuration >= 450L) 780L else 980L
-                        if (silenceMs >= silenceTarget || elapsed >= 35000L) {
-                            val cb = vadOnAutoStop
-                            val restartCb = vadOnSilenceRestart
-                            val file = stopRecordingForWhisperImmediate()
-                            if (file != null && cb != null) {
-                                cb(file)
-                            } else {
-                                restartCb?.invoke()
-                            }
-                            return
-                        }
-                    }
-                }
-            }
-
-            mainHandler.postDelayed(this, 65L)
-        }
-    }
-
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -165,6 +91,7 @@ class SpeechEngine(private val context: Context) {
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         _isSpeaking.value = true
+                        _audioLevel.value = 0.42f
                         val startCb = onSpeechStartedCallback
                         onSpeechStartedCallback = null
                         if (startCb != null) {
@@ -174,6 +101,7 @@ class SpeechEngine(private val context: Context) {
 
                     override fun onDone(utteranceId: String?) {
                         _isSpeaking.value = false
+                        _audioLevel.value = 0f
                         val cb = onSpeechFinishedCallback
                         onSpeechFinishedCallback = null
                         onSpeechStartedCallback = null
@@ -185,6 +113,7 @@ class SpeechEngine(private val context: Context) {
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         _isSpeaking.value = false
+                        _audioLevel.value = 0f
                         onSpeechStartedCallback = null
                         onSpeechFinishedCallback = null
                     }
@@ -238,7 +167,7 @@ class SpeechEngine(private val context: Context) {
         }
     }
 
-    // ----------------- Smart Cloud Audio Playback (AudioTrack for WAV + MediaPlayer for MP3/etc) -----------------
+    // ----------------- Smart Cloud Audio Playback (AudioTrack for WAV + Live Amplitude Meter) -----------------
     private data class ParsedWav(
         val audioFormat: Int,
         val numChannels: Int,
@@ -306,22 +235,53 @@ class SpeechEngine(private val context: Context) {
         )
     }
 
-    private fun trimLeadingSilence16Bit(pcm: ByteArray, sampleRate: Int, channels: Int): ByteArray {
+    private fun trimSilence16Bit(pcm: ByteArray, sampleRate: Int, channels: Int): ByteArray {
         val frameBytes = (2 * channels).coerceAtLeast(2)
-        val maxTrimBytes = minOf(pcm.size, (sampleRate * 22 / 100) * frameBytes) // up to 220ms
-        var idx = 0
-        while (idx + frameBytes <= maxTrimBytes) {
-            val lo = pcm[idx].toInt() and 0xFF
-            val hi = pcm[idx + 1].toInt()
+        val maxLeadTrim = minOf(pcm.size, (sampleRate * 26 / 100) * frameBytes)
+        var startIdx = 0
+        while (startIdx + frameBytes <= maxLeadTrim) {
+            val lo = pcm[startIdx].toInt() and 0xFF
+            val hi = pcm[startIdx + 1].toInt()
+            val sample = (hi shl 8) or lo
+            if (abs(sample) > 160) break
+            startIdx += frameBytes
+        }
+
+        val maxTrailTrim = minOf(pcm.size - startIdx, (sampleRate * 26 / 100) * frameBytes)
+        var endIdx = pcm.size
+        val minEnd = (pcm.size - maxTrailTrim).coerceAtLeast(startIdx)
+        while (endIdx - frameBytes >= minEnd) {
+            val pos = endIdx - frameBytes
+            val lo = pcm[pos].toInt() and 0xFF
+            val hi = pcm[pos + 1].toInt()
             val sample = (hi shl 8) or lo
             if (abs(sample) > 140) break
-            idx += frameBytes
+            endIdx -= frameBytes
         }
-        return if (idx > frameBytes * 4 && idx < pcm.size) {
-            pcm.copyOfRange(idx, pcm.size)
+
+        return if (endIdx > startIdx + frameBytes * 4 && (startIdx > 0 || endIdx < pcm.size)) {
+            pcm.copyOfRange(startIdx, endIdx)
         } else {
             pcm
         }
+    }
+
+    private fun computeChunkLevel16Bit(pcm: ByteArray, offset: Int, length: Int): Float {
+        var sumSq = 0.0
+        var count = 0
+        var i = offset
+        val end = (offset + length - 1).coerceAtMost(pcm.size - 1)
+        while (i < end) {
+            val lo = pcm[i].toInt() and 0xFF
+            val hi = pcm[i + 1].toInt()
+            val s = ((hi shl 8) or lo).toDouble()
+            sumSq += s * s
+            count++
+            i += 4 // stride 2 samples for fast meter
+        }
+        if (count == 0) return 0f
+        val rms = sqrt(sumSq / count)
+        return (rms / 6200.0).toFloat().coerceIn(0f, 1f)
     }
 
     private fun repairWavHeaderInPlace(file: File, bytes: ByteArray, wav: ParsedWav) {
@@ -365,6 +325,7 @@ class SpeechEngine(private val context: Context) {
                 }
             } catch (e: Exception) {
                 _isSpeaking.value = false
+                _audioLevel.value = 0f
                 onError(e.message ?: "Failed to read audio.")
             }
         }
@@ -402,7 +363,7 @@ class SpeechEngine(private val context: Context) {
                 bytesPerSampleOut = 2
                 val alignedLen = wav.dataLength - (wav.dataLength % (2 * wav.numChannels))
                 val rawPcm = bytes.copyOfRange(wav.dataOffset, wav.dataOffset + alignedLen)
-                pcmData = trimLeadingSilence16Bit(rawPcm, wav.sampleRate, wav.numChannels)
+                pcmData = trimSilence16Bit(rawPcm, wav.sampleRate, wav.numChannels)
             }
             wav.audioFormat == 1 && wav.bitsPerSample == 24 -> {
                 encoding = AudioFormat.ENCODING_PCM_16BIT
@@ -417,7 +378,7 @@ class SpeechEngine(private val context: Context) {
                     src += 3
                     dst += 2
                 }
-                pcmData = trimLeadingSilence16Bit(rawPcm, wav.sampleRate, wav.numChannels)
+                pcmData = trimSilence16Bit(rawPcm, wav.sampleRate, wav.numChannels)
             }
             wav.audioFormat == 1 && wav.bitsPerSample == 8 -> {
                 encoding = AudioFormat.ENCODING_PCM_8BIT
@@ -433,7 +394,7 @@ class SpeechEngine(private val context: Context) {
         val frameSize = (bytesPerSampleOut * wav.numChannels).coerceAtLeast(1)
         val totalFrames = pcmData.size / frameSize
         val minBuf = AudioTrack.getMinBufferSize(wav.sampleRate, channelMask, encoding)
-        val bufferSize = maxOf(minBuf, 8192)
+        val bufferSize = maxOf(minBuf, 6144)
 
         val thread = Thread {
             var track: AudioTrack? = null
@@ -472,31 +433,36 @@ class SpeechEngine(private val context: Context) {
                 track.play()
 
                 var offset = 0
-                val chunkSize = 2048
+                val chunkSize = 1536
                 while (offset < pcmData.size && !audioStopFlag.get()) {
                     val toWrite = minOf(chunkSize, pcmData.size - offset)
+                    if (encoding == AudioFormat.ENCODING_PCM_16BIT) {
+                        _audioLevel.value = computeChunkLevel16Bit(pcmData, offset, toWrite)
+                    } else {
+                        _audioLevel.value = 0.45f
+                    }
                     val written = track.write(pcmData, offset, toWrite, AudioTrack.WRITE_BLOCKING)
                     if (written <= 0) break
                     offset += written
                 }
 
                 if (!audioStopFlag.get()) {
-                    val estimatedMs = ((totalFrames.toLong() * 1000L) / wav.sampleRate.coerceAtLeast(8000)).coerceAtLeast(180L)
-                    val deadline = System.currentTimeMillis() + (estimatedMs / clampedSpeed).toLong() + 1400L
+                    val estimatedMs = ((totalFrames.toLong() * 1000L) / wav.sampleRate.coerceAtLeast(8000)).coerceAtLeast(150L)
+                    val deadline = System.currentTimeMillis() + (estimatedMs / clampedSpeed).toLong() + 900L
                     var lastHead = -1
                     var stagnantTicks = 0
                     while (!audioStopFlag.get() && System.currentTimeMillis() < deadline) {
                         val head = runCatching { track.playbackHeadPosition }.getOrDefault(totalFrames)
-                        if (head >= totalFrames - 128) break
+                        if (head >= totalFrames - 160) break
                         if (head == lastHead) {
                             stagnantTicks++
-                            if (stagnantTicks >= 8) break
+                            if (stagnantTicks >= 5) break
                         } else {
                             lastHead = head
                             stagnantTicks = 0
                         }
                         try {
-                            Thread.sleep(30L)
+                            Thread.sleep(24L)
                         } catch (_: InterruptedException) {
                             break
                         }
@@ -512,6 +478,7 @@ class SpeechEngine(private val context: Context) {
                 }
                 if (activeAudioTrack === track) activeAudioTrack = null
                 _isSpeaking.value = false
+                _audioLevel.value = 0f
 
                 if (!wasStopped && onDone != null) {
                     mainHandler.post { onDone() }
@@ -520,6 +487,7 @@ class SpeechEngine(private val context: Context) {
                 runCatching { track?.release() }
                 if (activeAudioTrack === track) activeAudioTrack = null
                 _isSpeaking.value = false
+                _audioLevel.value = 0f
                 if (!audioStopFlag.get()) {
                     mainHandler.post { onError("AudioTrack error: ${e.message}") }
                 }
@@ -556,17 +524,20 @@ class SpeechEngine(private val context: Context) {
                         }
                     }
                     _isSpeaking.value = true
+                    _audioLevel.value = 0.55f
                     onStart?.invoke()
                     player.start()
                 }
                 setOnCompletionListener { player ->
                     _isSpeaking.value = false
+                    _audioLevel.value = 0f
                     runCatching { player.release() }
                     if (mediaPlayer === player) mediaPlayer = null
                     onDone?.invoke()
                 }
                 setOnErrorListener { player, what, extra ->
                     _isSpeaking.value = false
+                    _audioLevel.value = 0f
                     runCatching { player.release() }
                     if (mediaPlayer === player) mediaPlayer = null
                     val headHex = bytes.take(8).joinToString("") { String.format(Locale.US, "%02X", it) }
@@ -578,6 +549,7 @@ class SpeechEngine(private val context: Context) {
             mediaPlayer = mp
         } catch (e: Exception) {
             _isSpeaking.value = false
+            _audioLevel.value = 0f
             onError(e.message ?: "Failed to play neural audio.")
         }
     }
@@ -608,6 +580,7 @@ class SpeechEngine(private val context: Context) {
         runCatching { tts?.stop() }
         stopAudioPlaybackOnly()
         _isSpeaking.value = false
+        _audioLevel.value = 0f
     }
 
     fun stopSpeaking() {
@@ -640,7 +613,7 @@ class SpeechEngine(private val context: Context) {
                         }
 
                         override fun onRmsChanged(rmsdB: Float) {
-                            val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                            val normalized = ((rmsdB + 2f) / 11f).coerceIn(0f, 1f)
                             _audioLevel.value = normalized
                         }
 
@@ -702,9 +675,9 @@ class SpeechEngine(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2200L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
                 }
                 speechRecognizer?.startListening(intent)
             } catch (e: Exception) {
@@ -714,7 +687,8 @@ class SpeechEngine(private val context: Context) {
         }
     }
 
-    // ----------------- Whisper Audio Recorder + Fast Auto-Silence VAD -----------------
+    // ----------------- Ultra-Fast AudioRecord 16kHz PCM + 20ms Real-Time VAD -----------------
+    @SuppressLint("MissingPermission")
     fun startRecordingForWhisper(
         outputFile: File,
         autoStopOnSilence: Boolean = false,
@@ -725,75 +699,233 @@ class SpeechEngine(private val context: Context) {
         runOnMain {
             stopSpeakingImmediate()
             stopListeningImmediate()
-            try {
-                if (outputFile.exists()) outputFile.delete()
-                val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    MediaRecorder(context)
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaRecorder()
-                }
-                recorder.apply {
-                    setAudioSource(MediaRecorder.AudioSource.MIC)
-                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                    setAudioSamplingRate(16000)
-                    setAudioEncodingBitRate(32000)
-                    setOutputFile(outputFile.absolutePath)
-                    prepare()
-                    start()
-                }
-                mediaRecorder = recorder
-                recordingFile = outputFile
-                isRecordingWhisper = true
 
-                vadEnabled = autoStopOnSilence
-                vadOnAutoStop = onAutoStop
-                vadOnSilenceRestart = onSilenceRestart
-                vadStartMs = System.currentTimeMillis()
-                vadSpeechDetected = false
-                vadFirstSpeechMs = 0L
-                vadConsecutiveSpeechTicks = 0
-                vadLastSpeechMs = vadStartMs
-                vadNoiseFloor = 500f
-                vadCalibrationSamples = 0
-                _vadHearingSpeech.value = false
+            val sampleRate = 16000
+            val channelIn = AudioFormat.CHANNEL_IN_MONO
+            val encoding = AudioFormat.ENCODING_PCM_16BIT
+            val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelIn, encoding).coerceAtLeast(3200)
+            val bufSize = maxOf(minBuf * 2, 6400)
 
-                _isListening.value = true
-                _partialText.value = ""
-                mainHandler.postDelayed(amplitudePoller, 65L)
-            } catch (e: Exception) {
-                isRecordingWhisper = false
-                vadEnabled = false
-                _isListening.value = false
-                onError("Recorder failed: ${e.message}")
+            val recorder = runCatching {
+                AudioRecord.Builder()
+                    .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(encoding)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(channelIn)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufSize)
+                    .build()
+            }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+                ?: runCatching {
+                    AudioRecord.Builder()
+                        .setAudioSource(MediaRecorder.AudioSource.MIC)
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(encoding)
+                                .setSampleRate(sampleRate)
+                                .setChannelMask(channelIn)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(bufSize)
+                        .build()
+                }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+
+            if (recorder == null) {
+                onError("Could not open microphone.")
+                return@runOnMain
             }
+
+            audioRecord = recorder
+            activeRecordOutputFile = outputFile
+            synchronized(pcmLock) {
+                capturedPcm = ByteArrayOutputStream(65536)
+            }
+            recordStopFlag.set(false)
+            isRecordingPcm = true
+            _isListening.value = true
+            _vadHearingSpeech.value = false
+            _partialText.value = ""
+
+            try {
+                recorder.startRecording()
+            } catch (e: Exception) {
+                runCatching { recorder.release() }
+                audioRecord = null
+                isRecordingPcm = false
+                _isListening.value = false
+                onError("Mic start failed: ${e.message}")
+                return@runOnMain
+            }
+
+            val thread = Thread {
+                val frameSamples = 320 // 20ms @ 16kHz
+                val shortBuf = ShortArray(frameSamples)
+                val byteBuf = ByteArray(frameSamples * 2)
+
+                // 300ms pre-roll ring buffer (15 x 20ms frames) so the first syllable is NEVER clipped!
+                val preRoll = ArrayDeque<ByteArray>(16)
+
+                var speechDetected = false
+                var speechFrames = 0
+                var consecutiveVoice = 0
+                var firstSpeechMs = 0L
+                var lastSpeechMs = 0L
+                var noiseFloor = persistedNoiseFloor.coerceIn(140f, 1200f)
+                val startMs = System.currentTimeMillis()
+                var autoTriggeredFile: File? = null
+
+                try {
+                    while (!recordStopFlag.get()) {
+                        val read = recorder.read(shortBuf, 0, frameSamples)
+                        if (read <= 0) continue
+
+                        var sumSq = 0.0
+                        for (i in 0 until read) {
+                            val s = shortBuf[i].toInt()
+                            sumSq += s.toDouble() * s.toDouble()
+                            byteBuf[i * 2] = (s and 0xFF).toByte()
+                            byteBuf[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                        }
+                        val rms = sqrt(sumSq / read).toFloat()
+                        val normalized = ((rms - noiseFloor * 0.5f) / 3800f).coerceIn(0f, 1f)
+                        _audioLevel.value = normalized
+
+                        val frameBytes = byteBuf.copyOf(read * 2)
+
+                        if (!autoStopOnSilence) {
+                            synchronized(pcmLock) { capturedPcm.write(frameBytes) }
+                            continue
+                        }
+
+                        val now = System.currentTimeMillis()
+                        val startThreshold = maxOf(680f, noiseFloor * 2.1f)
+                        val holdThreshold = maxOf(430f, noiseFloor * 1.4f)
+
+                        if (!speechDetected) {
+                            preRoll.addLast(frameBytes)
+                            if (preRoll.size > 15) preRoll.removeFirst()
+
+                            if (rms >= startThreshold) {
+                                consecutiveVoice++
+                                if (consecutiveVoice >= 2) {
+                                    speechDetected = true
+                                    firstSpeechMs = now
+                                    lastSpeechMs = now
+                                    speechFrames = 2
+                                    _vadHearingSpeech.value = true
+                                    synchronized(pcmLock) {
+                                        for (chunk in preRoll) capturedPcm.write(chunk)
+                                    }
+                                    preRoll.clear()
+                                }
+                            } else {
+                                consecutiveVoice = 0
+                                if (rms > 20f && rms < startThreshold) {
+                                    noiseFloor = (noiseFloor * 0.94f + rms * 0.06f).coerceIn(140f, 1200f)
+                                    persistedNoiseFloor = noiseFloor
+                                }
+                                // No-op idle recycle after 30s of total silence
+                                if (now - startMs > 30000L) {
+                                    break
+                                }
+                            }
+                        } else {
+                            synchronized(pcmLock) { capturedPcm.write(frameBytes) }
+                            if (rms >= holdThreshold) {
+                                lastSpeechMs = now
+                                speechFrames++
+                            }
+                            val silenceMs = now - lastSpeechMs
+                            val spokenMs = lastSpeechMs - firstSpeechMs
+                            // Snappy human-like cutoff: 520ms after normal speech, 680ms after tiny word
+                            val cutoffMs = if (spokenMs >= 420L) 520L else 680L
+                            if (silenceMs >= cutoffMs || (now - firstSpeechMs) >= 24000L) {
+                                if (speechFrames >= 5) {
+                                    autoTriggeredFile = writeCapturedWav(outputFile, sampleRate)
+                                }
+                                break
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    runCatching {
+                        recorder.stop()
+                        recorder.release()
+                    }
+                    if (audioRecord === recorder) audioRecord = null
+                    isRecordingPcm = false
+                    _isListening.value = false
+                    _vadHearingSpeech.value = false
+                    _audioLevel.value = 0f
+
+                    if (!recordStopFlag.get() && autoStopOnSilence) {
+                        val readyFile = autoTriggeredFile
+                        if (readyFile != null && onAutoStop != null) {
+                            mainHandler.post { onAutoStop(readyFile) }
+                        } else if (onSilenceRestart != null) {
+                            mainHandler.post { onSilenceRestart() }
+                        }
+                    }
+                }
+            }
+            recordThread = thread
+            thread.start()
         }
     }
 
+    private fun writeCapturedWav(outFile: File, sampleRate: Int): File? {
+        val pcmBytes = synchronized(pcmLock) { capturedPcm.toByteArray() }
+        if (pcmBytes.size < 3200) return null // < 100ms
+        return try {
+            val header = buildWavHeader(pcmBytes.size, sampleRate, channels = 1, bitsPerSample = 16)
+            FileOutputStream(outFile).use { fos ->
+                fos.write(header)
+                fos.write(pcmBytes)
+            }
+            outFile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildWavHeader(dataSize: Int, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val blockAlign = (channels * bitsPerSample / 8).toShort()
+        val buf = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray(Charsets.US_ASCII))
+        buf.putInt(36 + dataSize)
+        buf.put("WAVE".toByteArray(Charsets.US_ASCII))
+        buf.put("fmt ".toByteArray(Charsets.US_ASCII))
+        buf.putInt(16)
+        buf.putShort(1) // PCM
+        buf.putShort(channels.toShort())
+        buf.putInt(sampleRate)
+        buf.putInt(byteRate)
+        buf.putShort(blockAlign)
+        buf.putShort(bitsPerSample.toShort())
+        buf.put("data".toByteArray(Charsets.US_ASCII))
+        buf.putInt(dataSize)
+        return buf.array()
+    }
+
     private fun stopRecordingForWhisperImmediate(): File? {
-        if (!isRecordingWhisper) return null
-        isRecordingWhisper = false
-        vadEnabled = false
-        vadOnAutoStop = null
-        vadOnSilenceRestart = null
-        mainHandler.removeCallbacks(amplitudePoller)
+        if (!isRecordingPcm && recordThread == null) return null
+        recordStopFlag.set(true)
+        isRecordingPcm = false
+        runCatching { audioRecord?.stop() }
+        runCatching { recordThread?.join(250L) }
+        recordThread = null
         _isListening.value = false
         _vadHearingSpeech.value = false
         _audioLevel.value = 0f
-        return try {
-            mediaRecorder?.stop()
-            mediaRecorder?.release()
-            mediaRecorder = null
-            val f = recordingFile
-            recordingFile = null
-            if (f != null && f.exists() && f.length() > 500L) f else null
-        } catch (_: Exception) {
-            runCatching { mediaRecorder?.release() }
-            mediaRecorder = null
-            recordingFile = null
-            null
-        }
+
+        val outFile = activeRecordOutputFile
+        activeRecordOutputFile = null
+        return if (outFile != null) writeCapturedWav(outFile, 16000) else null
     }
 
     fun stopRecordingForWhisper(): File? {
@@ -801,8 +933,13 @@ class SpeechEngine(private val context: Context) {
     }
 
     private fun stopListeningImmediate() {
-        if (isRecordingWhisper) {
-            stopRecordingForWhisperImmediate()
+        if (isRecordingPcm || recordThread != null) {
+            recordStopFlag.set(true)
+            isRecordingPcm = false
+            runCatching { audioRecord?.stop() }
+            runCatching { recordThread?.join(200L) }
+            recordThread = null
+            activeRecordOutputFile = null
         }
         try {
             speechRecognizer?.cancel()

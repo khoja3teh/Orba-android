@@ -8,15 +8,21 @@ import com.orba.app.data.LocalRepository
 import com.orba.app.model.*
 import com.orba.app.network.AiClient
 import com.orba.app.speech.SpeechEngine
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.time.LocalDate
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 
 data class ActiveConversation(
     val title: String,
@@ -71,6 +77,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
     private val ttsToken = AtomicInteger(0)
     private var ttsJob: Job? = null
     private var requestJob: Job? = null
+    private var audioConsumerJob: Job? = null
     private var autoListenJob: Job? = null
     private var consecutiveServerErrors = 0
 
@@ -82,8 +89,8 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
     ) { listening, speaking, synthesizing, conv ->
         when {
             listening -> OrbState.LISTENING
-            conv?.isThinking == true || synthesizing -> OrbState.THINKING
             speaking -> OrbState.SPEAKING
+            conv?.isThinking == true || synthesizing -> OrbState.THINKING
             else -> OrbState.IDLE
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), OrbState.IDLE)
@@ -118,10 +125,24 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         repository.save(updated)
     }
 
+    fun cycleBeamVariant() {
+        val all = VoiceBeamVariant.entries
+        val cur = _appData.value.settings.voiceBeamVariant
+        val next = all[(all.indexOf(cur) + 1) % all.size]
+        updateSettings { it.copy(voiceBeamVariant = next) }
+        showToast("VoiceBeam: ${next.displayName}")
+    }
+
+    fun toggleVoiceCallDarkTheme() {
+        updateSettings { it.copy(voiceCallDarkTheme = !it.voiceCallDarkTheme) }
+    }
+
     private fun cancelTtsSafely() {
         ttsToken.incrementAndGet()
         ttsJob?.cancel()
         ttsJob = null
+        audioConsumerJob?.cancel()
+        audioConsumerJob = null
         _isSynthesizingAudio.value = false
     }
 
@@ -140,7 +161,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         if (enabled) {
             _activeConversation.value = conv.copy(handsfreePaused = false, statusBanner = null)
             if (orbState.value == OrbState.IDLE) {
-                scheduleHandsfreeListen(180L)
+                scheduleHandsfreeListen(100L)
             }
         } else {
             autoListenJob?.cancel()
@@ -151,7 +172,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun previewPersona(persona: PersonaId) {
         updateSettings { it.copy(persona = persona) }
-        speakWithEngine(
+        speakSingleUtterance(
             text = persona.previewLine,
             persona = persona,
             slow = false,
@@ -162,7 +183,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
     fun testVoiceEngine() {
         val p = _appData.value.settings.persona
         _ttsTestState.value = "Generating voice preview..."
-        speakWithEngine(
+        speakSingleUtterance(
             text = p.previewLine,
             persona = p,
             slow = false,
@@ -199,7 +220,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun scheduleHandsfreeListen(delayMs: Long = 220L) {
+    private fun scheduleHandsfreeListen(delayMs: Long = 90L) {
         autoListenJob?.cancel()
         val settings = _appData.value.settings
         val conv = _activeConversation.value ?: return
@@ -221,7 +242,8 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun speakWithEngine(
+    // ----------------- Single Utterance TTS (Preview / Replay / Opening) -----------------
+    private fun speakSingleUtterance(
         text: String,
         persona: PersonaId,
         slow: Boolean = false,
@@ -242,8 +264,8 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
         val settings = _appData.value.settings
         val speed = if (slow) 0.72f else settings.speechSpeed
-
         val useCloud = settings.ttsEngine != TtsEngine.ANDROID_LOCAL && settings.effectiveTtsApiKey().isNotBlank()
+
         if (!useCloud) {
             if (reportToSettingsTest) {
                 _ttsTestState.value = if (settings.ttsEngine == TtsEngine.ANDROID_LOCAL) {
@@ -264,9 +286,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
                 val ext = if (settings.ttsEngine == TtsEngine.GROQ_ORPHEUS) "wav" else "mp3"
                 val outFile = File(appContext.cacheDir, "orba_tts_${System.currentTimeMillis()}.$ext")
-                appContext.cacheDir.listFiles { f -> f.name.startsWith("orba_tts_") }?.forEach { old ->
-                    if (old.name != outFile.name) old.delete()
-                }
+                cleanupOldTtsFiles(keepName = outFile.name)
 
                 val result = aiClient.synthesizeCloudSpeech(settings, text, persona, outFile)
                 if (ttsToken.get() != myToken) return@launch
@@ -307,6 +327,69 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
                     _activeConversation.value = _activeConversation.value?.copy(thinkingStage = null)
                 }
             }
+        }
+    }
+
+    private fun cleanupOldTtsFiles(keepName: String? = null) {
+        val now = System.currentTimeMillis()
+        appContext.cacheDir.listFiles { f -> f.name.startsWith("orba_tts_") }?.forEach { old ->
+            if (old.name != keepName && (now - old.lastModified()) > 12_000L) {
+                old.delete()
+            }
+        }
+    }
+
+    private suspend fun playChunkSuspended(
+        audioFile: File?,
+        fallbackText: String,
+        persona: PersonaId,
+        speed: Float,
+        onStart: () -> Unit
+    ) = suspendCancellableCoroutine<Unit> { cont ->
+        val resumed = AtomicBoolean(false)
+        fun finishOnce() {
+            if (resumed.compareAndSet(false, true) && cont.isActive) {
+                cont.resume(Unit)
+            }
+        }
+
+        val started = AtomicBoolean(false)
+        fun startOnce() {
+            if (started.compareAndSet(false, true)) onStart()
+        }
+
+        cont.invokeOnCancellation {
+            speechEngine.stopSpeaking()
+        }
+
+        if (audioFile != null && audioFile.exists()) {
+            speechEngine.playAudioFile(
+                file = audioFile,
+                speed = speed,
+                onStart = { startOnce() },
+                onDone = {
+                    audioFile.delete()
+                    finishOnce()
+                },
+                onError = {
+                    audioFile.delete()
+                    speechEngine.speakLocal(
+                        text = fallbackText,
+                        persona = persona,
+                        speedMultiplier = speed,
+                        onStart = { startOnce() },
+                        onDone = { finishOnce() }
+                    )
+                }
+            )
+        } else {
+            speechEngine.speakLocal(
+                text = fallbackText,
+                persona = persona,
+                speedMultiplier = speed,
+                onStart = { startOnce() },
+                onDone = { finishOnce() }
+            )
         }
     }
 
@@ -379,7 +462,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
             messages = emptyList()
         )
         val settings = _appData.value.settings
-        speakWithEngine(
+        speakSingleUtterance(
             text = openingLine,
             persona = settings.persona,
             slow = false,
@@ -389,7 +472,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             },
             onDone = {
-                scheduleHandsfreeListen(220L)
+                scheduleHandsfreeListen(90L)
             }
         )
     }
@@ -409,7 +492,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
         val settings = _appData.value.settings
         if (settings.sttEngine == SttEngine.GROQ_WHISPER) {
-            val recFile = File(appContext.cacheDir, "orba_whisper_in.m4a")
+            val recFile = File(appContext.cacheDir, "orba_whisper_in.wav")
             speechEngine.startRecordingForWhisper(
                 outputFile = recFile,
                 autoStopOnSilence = settings.handsfree,
@@ -417,7 +500,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
                     transcribeAndSendWhisperFile(recordedFile)
                 },
                 onSilenceRestart = {
-                    scheduleHandsfreeListen(150L)
+                    scheduleHandsfreeListen(60L)
                 },
                 onError = { err ->
                     _activeConversation.value = _activeConversation.value?.copy(statusBanner = err)
@@ -449,7 +532,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
             SpeechRecognizer.ERROR_NO_MATCH,
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                 consecutiveServerErrors = 0
-                scheduleHandsfreeListen(220L)
+                scheduleHandsfreeListen(120L)
             }
             11,
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
@@ -466,9 +549,9 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
                     updateSettings { it.copy(sttEngine = SttEngine.GROQ_WHISPER) }
                     showToast("Switched to Groq Whisper Handsfree (fixes Android code 11)")
                     _activeConversation.value = conv.copy(statusBanner = null)
-                    scheduleHandsfreeListen(250L)
+                    scheduleHandsfreeListen(120L)
                 } else {
-                    val backoff = (650L * consecutiveServerErrors).coerceAtMost(2000L)
+                    val backoff = (500L * consecutiveServerErrors).coerceAtMost(1600L)
                     scheduleHandsfreeListen(backoff)
                 }
             }
@@ -515,7 +598,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         cancelPendingRequestSafely()
         _activeConversation.value = conv.copy(
             isThinking = true,
-            thinkingStage = "Transcribing your speech...",
+            thinkingStage = "Listening...",
             statusBanner = null
         )
 
@@ -528,7 +611,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
                         val cleaned = transcript.trim()
                         val isLikelyNoise = cleaned.length < 2
                         if (isLikelyNoise && settings.handsfree) {
-                            scheduleHandsfreeListen(250L)
+                            scheduleHandsfreeListen(120L)
                         } else if (cleaned.isNotEmpty()) {
                             nextTranscript = cleaned
                         }
@@ -538,7 +621,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
                             statusBanner = err.message ?: "Whisper transcription failed."
                         )
                         if (settings.handsfree) {
-                            scheduleHandsfreeListen(1000L)
+                            scheduleHandsfreeListen(900L)
                         }
                     }
                 )
@@ -554,18 +637,33 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private data class QueuedSpeechSentence(
+        val sentenceText: String,
+        val audioDeferred: Deferred<File?>
+    )
+
+    /**
+     * Ultra-low-latency streaming pipeline:
+     * 1. Immediately displays user's spoken text.
+     * 2. Streams LLM response sentence-by-sentence.
+     * 3. Fires parallel Cloud TTS synthesis the millisecond Sentence 1 completes.
+     * 4. Plays Sentence 1 while Sentence 2 synthesizes in background -> gapless human flow!
+     * 5. Attaches Tutor tip asynchronously with 0ms voice delay.
+     */
     fun sendUserMessage(text: String) {
         val trimmed = text.trim()
         val conv = _activeConversation.value ?: return
-        if (trimmed.isEmpty() || conv.isThinking) return
+        if (trimmed.isEmpty()) return
 
         autoListenJob?.cancel()
+        cancelPendingRequestSafely()
         cancelTtsSafely()
         speechEngine.stopSpeaking()
 
         val userMsg = ChatMessage(isUser = true, text = trimmed)
         val updatedMessages = conv.messages + userMsg
-        // Immediately show what the user said on screen!
+        val aiMsgId = UUID.randomUUID().toString()
+
         _activeConversation.value = conv.copy(
             messages = updatedMessages,
             isThinking = true,
@@ -573,51 +671,108 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
             statusBanner = null
         )
 
+        val settings = _appData.value.settings
+        val useCloudTts = settings.ttsEngine != TtsEngine.ANDROID_LOCAL && settings.effectiveTtsApiKey().isNotBlank()
+        val myToken = ttsToken.incrementAndGet()
+        val speechChannel = Channel<QueuedSpeechSentence>(capacity = Channel.UNLIMITED)
+        val sentenceCounter = AtomicInteger(0)
+
+        // Consumer coroutine: plays sentences in order as soon as each audio file finishes downloading
+        audioConsumerJob = viewModelScope.launch {
+            val revealedText = StringBuilder()
+            var playedAny = false
+            try {
+                for (item in speechChannel) {
+                    if (ttsToken.get() != myToken) break
+                    _isSynthesizingAudio.value = true
+                    val audioFile = item.audioDeferred.await()
+                    if (ttsToken.get() != myToken) {
+                        audioFile?.delete()
+                        break
+                    }
+                    _isSynthesizingAudio.value = false
+
+                    playChunkSuspended(
+                        audioFile = audioFile,
+                        fallbackText = item.sentenceText,
+                        persona = settings.persona,
+                        speed = settings.speechSpeed,
+                        onStart = {
+                            if (revealedText.isNotEmpty()) revealedText.append(" ")
+                            revealedText.append(item.sentenceText)
+                            val displaySoFar = revealedText.toString()
+                            _activeConversation.value = _activeConversation.value?.let { cur ->
+                                val exists = cur.messages.any { it.id == aiMsgId }
+                                val nextMsgs = if (exists) {
+                                    cur.messages.map { m -> if (m.id == aiMsgId) m.copy(text = displaySoFar) else m }
+                                } else {
+                                    cur.messages + ChatMessage(id = aiMsgId, isUser = false, text = displaySoFar)
+                                }
+                                cur.copy(messages = nextMsgs, thinkingStage = null)
+                            }
+                        }
+                    )
+                    playedAny = true
+                }
+            } finally {
+                if (ttsToken.get() == myToken) {
+                    _isSynthesizingAudio.value = false
+                }
+            }
+
+            if (ttsToken.get() == myToken && playedAny) {
+                scheduleHandsfreeListen(85L)
+            }
+        }
+
+        // Producer coroutine: streams LLM and kicks off parallel TTS on each finished sentence
         requestJob = viewModelScope.launch {
             try {
-                val settings = _appData.value.settings
-                val result = aiClient.sendConversationTurn(
+                cleanupOldTtsFiles()
+                val result = aiClient.streamConversationTurn(
                     settings = settings,
                     scenarioContext = conv.scenarioContext,
                     isTutorMode = conv.isTutorMode,
-                    history = updatedMessages
+                    history = updatedMessages,
+                    onSentenceReady = { sentence ->
+                        if (ttsToken.get() != myToken) return@streamConversationTurn
+                        val idx = sentenceCounter.incrementAndGet()
+                        val audioDeferred: Deferred<File?> = async(Dispatchers.IO) {
+                            if (!useCloudTts) return@async null
+                            val ext = if (settings.ttsEngine == TtsEngine.GROQ_ORPHEUS) "wav" else "mp3"
+                            val outFile = File(appContext.cacheDir, "orba_tts_${myToken}_${idx}.$ext")
+                            aiClient.synthesizeCloudSpeech(settings, sentence, settings.persona, outFile)
+                                .getOrNull()
+                        }
+                        speechChannel.trySend(QueuedSpeechSentence(sentence, audioDeferred))
+                        if (idx == 1) {
+                            _activeConversation.value = _activeConversation.value?.copy(
+                                isThinking = false,
+                                thinkingStage = "Preparing voice..."
+                            )
+                        }
+                    }
                 )
+
+                speechChannel.close()
 
                 val latestConv = _activeConversation.value ?: return@launch
                 result.fold(
                     onSuccess = { reply ->
-                        val aiMsg = ChatMessage(isUser = false, text = reply.replyText)
-                        // Keep AI text hidden until the EXACT moment voice starts speaking!
-                        _activeConversation.value = latestConv.copy(
-                            isThinking = false,
-                            thinkingStage = "Preparing voice..."
-                        )
-
-                        speakWithEngine(
-                            text = reply.replyText,
-                            persona = settings.persona,
-                            slow = false,
-                            onStart = {
-                                _activeConversation.value = _activeConversation.value?.let { cur ->
-                                    val withTip = if (!reply.tutorTip.isNullOrBlank()) {
-                                        cur.messages.map { m ->
-                                            if (m.id == userMsg.id) m.copy(tutorFeedback = reply.tutorTip) else m
-                                        }
-                                    } else {
-                                        cur.messages
-                                    }
-                                    cur.copy(
-                                        messages = withTip + aiMsg,
-                                        thinkingStage = null
-                                    )
+                        // Attach tutor tip asynchronously without delaying voice!
+                        if (!reply.tutorTip.isNullOrBlank()) {
+                            _activeConversation.value = latestConv.copy(
+                                isThinking = false,
+                                messages = latestConv.messages.map { m ->
+                                    if (m.id == userMsg.id) m.copy(tutorFeedback = reply.tutorTip) else m
                                 }
-                            },
-                            onDone = {
-                                scheduleHandsfreeListen(220L)
-                            }
-                        )
+                            )
+                        } else {
+                            _activeConversation.value = latestConv.copy(isThinking = false)
+                        }
                     },
                     onFailure = { err ->
+                        cancelTtsSafely()
                         _activeConversation.value = latestConv.copy(
                             isThinking = false,
                             thinkingStage = null,
@@ -626,13 +781,14 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 )
             } finally {
+                speechChannel.close()
                 _activeConversation.value = _activeConversation.value?.copy(isThinking = false)
             }
         }
     }
 
     fun replayMessage(text: String, slow: Boolean = false) {
-        speakWithEngine(text, _appData.value.settings.persona, slow = slow)
+        speakSingleUtterance(text, _appData.value.settings.persona, slow = slow)
     }
 
     fun endConversation() {

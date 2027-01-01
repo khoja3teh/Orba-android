@@ -2,6 +2,117 @@ package com.orba.app.model
 
 import java.util.UUID
 
+enum class VoiceBeamVariant(
+    val displayName: String,
+    val coreHex: Long,
+    val lobeColors: List<Long>
+) {
+    COLORFUL(
+        displayName = "Colorful",
+        coreHex = 0xFFFFFFFF,
+        lobeColors = listOf(
+            0xFF3B82F6, // electric blue
+            0xFF8B5CF6, // violet
+            0xFFEC4899, // magenta pink
+            0xFFFF5A36, // coral orange
+            0xFFFACC15, // warm gold
+            0xFF10B981, // emerald
+            0xFF06B6D4  // cyan
+        )
+    ),
+    OCEAN(
+        displayName = "Ocean",
+        coreHex = 0xFFE0F7FA,
+        lobeColors = listOf(
+            0xFF0284C7,
+            0xFF06B6D4,
+            0xFF38BDF8,
+            0xFF2563EB,
+            0xFF14B8A6,
+            0xFF0EA5E9,
+            0xFF6366F1
+        )
+    ),
+    SUNSET(
+        displayName = "Sunset",
+        coreHex = 0xFFFFF7ED,
+        lobeColors = listOf(
+            0xFFEF4444,
+            0xFFFF5A36,
+            0xFFF97316,
+            0xFFF59E0B,
+            0xFFEC4899,
+            0xFFFB7185,
+            0xFFA855F7
+        )
+    ),
+    FOREST(
+        displayName = "Forest",
+        coreHex = 0xFFECFDF5,
+        lobeColors = listOf(
+            0xFF15803D,
+            0xFF22C55E,
+            0xFF84CC16,
+            0xFF10B981,
+            0xFF0D9488,
+            0xFF4ADE80,
+            0xFF06B6D4
+        )
+    ),
+    CANDY(
+        displayName = "Candy",
+        coreHex = 0xFFFDF2F8,
+        lobeColors = listOf(
+            0xFFF472B6,
+            0xFFC084FC,
+            0xFFFB7185,
+            0xFF38BDF8,
+            0xFFE879F9,
+            0xFFFBBF24,
+            0xFF818CF8
+        )
+    ),
+    ICE(
+        displayName = "Ice",
+        coreHex = 0xFFF0F9FF,
+        lobeColors = listOf(
+            0xFFBAE6FD,
+            0xFF7DD3FC,
+            0xFF38BDF8,
+            0xFF93C5FD,
+            0xFFA5F3FC,
+            0xFFC7D2FE,
+            0xFF60A5FA
+        )
+    ),
+    GOLD(
+        displayName = "Gold",
+        coreHex = 0xFFFFFBEB,
+        lobeColors = listOf(
+            0xFFD97706,
+            0xFFF59E0B,
+            0xFFFBBF24,
+            0xFFFDE047,
+            0xFFEA580C,
+            0xFFF97316,
+            0xFFFCD34D
+        )
+    ),
+    MONO(
+        displayName = "Mono",
+        coreHex = 0xFFFFFFFF,
+        lobeColors = listOf(
+            0xFF94A3B8,
+            0xFFCBD5E1,
+            0xFFE2E8F0,
+            0xFFFFFFFF,
+            0xFFCBD5E1,
+            0xFF94A3B8,
+            0xFF64748B
+        )
+    )
+}
+
 enum class PersonaId(
     val displayName: String,
     val tagline: String,
@@ -24,7 +135,7 @@ enum class PersonaId(
         openaiVoice = "ash",
         primaryColorHex = 0xFFFF9800,
         secondaryColorHex = 0xFFFFC107,
-        systemPersonality = "You are Orba, a warm, upbeat, encouraging English conversation partner. Speak naturally in 1 to 3 short sentences like a real friend. Ask a brief follow-up question to keep the dialogue flowing."
+        systemPersonality = "You are Orba, a warm, upbeat, encouraging English conversation partner. Talk like a real human friend in 1 or 2 crisp, short spoken sentences and keep the dialogue flowing."
     ),
     CUTE(
         displayName = "Cute",
@@ -36,7 +147,7 @@ enum class PersonaId(
         openaiVoice = "coral",
         primaryColorHex = 0xFFFF6EA8,
         secondaryColorHex = 0xFFFFB2D1,
-        systemPersonality = "You are Orba in Cute mode: super cheerful, sweet, supportive, and playful. Use light friendly phrasing and short natural spoken sentences (1 to 3 sentences). Keep the conversation fun and easy to answer."
+        systemPersonality = "You are Orba in Cute mode: super cheerful, sweet, supportive, and playful. Speak like a lively friend in 1 or 2 short natural spoken sentences."
     ),
     MEAN(
         displayName = "Mean",
@@ -48,7 +159,7 @@ enum class PersonaId(
         openaiVoice = "sage",
         primaryColorHex = 0xFFE53935,
         secondaryColorHex = 0xFFFF7043,
-        systemPersonality = "You are Orba in Mean mode: playfully sarcastic, sassy, impatient, and roasting the user lightly like a witty rival—never truly hateful or abusive, just hilariously blunt and dramatic. Reply in 1 to 3 punchy spoken sentences."
+        systemPersonality = "You are Orba in Mean mode: playfully sarcastic, sassy, impatient, and roasting the user lightly like a witty rival—never truly hateful, just hilariously blunt. Reply in 1 or 2 punchy short sentences."
     ),
     CRAZY(
         displayName = "Crazy",
@@ -60,7 +171,7 @@ enum class PersonaId(
         openaiVoice = "ballad",
         primaryColorHex = 0xFF5AD619,
         secondaryColorHex = 0xFFB2F024,
-        systemPersonality = "You are Orba in Crazy mode: wildly energetic, eccentric, theatrical, and hilarious! React with over-the-top enthusiasm and quirky humor while staying easy to understand in 1 to 3 lively spoken sentences."
+        systemPersonality = "You are Orba in Crazy mode: wildly energetic, eccentric, theatrical, and hilarious! React with playful high energy in 1 or 2 punchy spoken sentences."
     )
 }
 
@@ -79,8 +190,8 @@ enum class AiProvider(
     GROQ(
         displayName = "Groq (Fast & Free Tier)",
         defaultBaseUrl = "https://api.groq.com/openai",
-        defaultModel = "openai/gpt-oss-120b",
-        hint = "Fast LLM + Orpheus Neural Voice + Whisper"
+        defaultModel = "openai/gpt-oss-20b",
+        hint = "Ultra-fast streaming LLM + Orpheus Voice + Whisper"
     ),
     OPENROUTER(
         displayName = "OpenRouter",
@@ -123,8 +234,8 @@ enum class SttEngine(
         subtitle = "Live words on screen, auto-stops when you finish"
     ),
     GROQ_WHISPER(
-        displayName = "Groq Whisper (whisper-large-v3-turbo)",
-        subtitle = "Auto-detects silence in Handsfree! Best fix for Android code 11"
+        displayName = "Groq Whisper (Low-Latency VAD)",
+        subtitle = "Instant AudioRecord PCM + 0.5s silence cutoff; best for Handsfree"
     )
 }
 
@@ -153,9 +264,11 @@ data class AppSettings(
     val ttsCustomVoice: String = "",
     val ttsApiKey: String = "",
     val ttsBaseUrl: String = "",
-    val sttEngine: SttEngine = SttEngine.ANDROID_NATIVE,
+    val sttEngine: SttEngine = SttEngine.GROQ_WHISPER,
     val whisperModel: String = "whisper-large-v3-turbo",
-    val handsfree: Boolean = false,
+    val voiceBeamVariant: VoiceBeamVariant = VoiceBeamVariant.COLORFUL,
+    val voiceCallDarkTheme: Boolean = true,
+    val handsfree: Boolean = true,
     val tutorModeDefault: Boolean = true,
     val speechSpeed: Float = 1.0f,
     val userLevel: String = "Intermediate (B1)"

@@ -144,6 +144,8 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
                     onReplay = { text, slow -> vm.replayMessage(text, slow) },
                     onTapWordToSave = { word, ctx -> vm.saveWordFromChat(word, ctx) },
                     onToggleHandsfree = { enabled -> vm.setHandsfreeInConversation(enabled) },
+                    onCycleBeamVariant = { vm.cycleBeamVariant() },
+                    onToggleDarkCall = { vm.toggleVoiceCallDarkTheme() },
                     onEndConversation = { vm.endConversation() }
                 )
             }
