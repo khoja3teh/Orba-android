@@ -68,7 +68,7 @@ private enum class DictationUiMode {
 private val EaseOutCubic = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 private val CardOvershootEasing = CubicBezierEasing(0.20f, 1.14f, 0.34f, 1.0f)
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationScreen(
     conversation: ActiveConversation,

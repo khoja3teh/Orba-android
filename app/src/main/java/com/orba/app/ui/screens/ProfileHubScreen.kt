@@ -658,7 +658,7 @@ fun ProfileHubScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Version 1.6.0 · Zero-Server BYOK",
+                        text = "Version 1.6.1 · Zero-Server BYOK",
                         fontSize = 12.sp,
                         color = c.mute,
                         textAlign = TextAlign.Center,
