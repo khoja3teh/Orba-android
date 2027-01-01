@@ -53,7 +53,7 @@ class SpeechEngine(private val context: Context) {
     private var vadSpeechDetected = false
     private var vadConsecutiveSpeechTicks = 0
     private var vadLastSpeechMs = 0L
-    private var vadNoiseFloor = 600f
+    private var vadNoiseFloor = 500f
     private var vadCalibrationSamples = 0
 
     private val _isListening = MutableStateFlow(false)
@@ -74,18 +74,26 @@ class SpeechEngine(private val context: Context) {
     private var onSpeechFinishedCallback: (() -> Unit)? = null
     private val vocalCueRegex = Regex("\\[[^\\]]+\\]")
 
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     private val amplitudePoller = object : Runnable {
         override fun run() {
             if (!isRecordingWhisper) return
             val amp = runCatching { mediaRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
-            _audioLevel.value = (amp / 14000f).coerceIn(0f, 1f)
+            _audioLevel.value = (amp / 12000f).coerceIn(0f, 1f)
 
             if (vadEnabled) {
                 val now = System.currentTimeMillis()
                 val elapsed = now - vadStartMs
 
-                // First 380ms: calibrate ambient background noise
-                if (elapsed < 380L) {
+                // First 350ms: calibrate ambient background noise
+                if (elapsed < 350L) {
                     if (amp > 0) {
                         vadNoiseFloor = if (vadCalibrationSamples == 0) {
                             amp.toFloat()
@@ -95,9 +103,9 @@ class SpeechEngine(private val context: Context) {
                         vadCalibrationSamples++
                     }
                 } else {
-                    val clampedFloor = vadNoiseFloor.coerceIn(250f, 2200f)
-                    val speechStartThreshold = maxOf(1450f, clampedFloor * 2.3f)
-                    val speechHoldThreshold = maxOf(850f, clampedFloor * 1.45f)
+                    val clampedFloor = vadNoiseFloor.coerceIn(200f, 2000f)
+                    val speechStartThreshold = maxOf(1100f, clampedFloor * 2.1f)
+                    val speechHoldThreshold = maxOf(700f, clampedFloor * 1.4f)
 
                     if (!vadSpeechDetected) {
                         if (amp >= speechStartThreshold) {
@@ -109,14 +117,13 @@ class SpeechEngine(private val context: Context) {
                             }
                         } else {
                             vadConsecutiveSpeechTicks = 0
-                            // Gently adapt noise floor while waiting in silence
                             if (amp > 0 && amp < speechStartThreshold) {
                                 vadNoiseFloor = (vadNoiseFloor * 0.94f) + (amp * 0.06f)
                             }
-                            // Recycle silent buffer every 22s so temp file stays tiny
+                            // Recycle silent buffer every 22s so temp file stays small
                             if (elapsed > 22000L) {
                                 val cb = vadOnSilenceRestart
-                                stopRecordingForWhisper()
+                                stopRecordingForWhisperImmediate()
                                 cb?.invoke()
                                 return
                             }
@@ -126,14 +133,15 @@ class SpeechEngine(private val context: Context) {
                             vadLastSpeechMs = now
                         }
                         val silenceMs = now - vadLastSpeechMs
-                        // Auto-send after 1.35s of silence once user spoke, or max 35s utterance
-                        if (silenceMs >= 1350L || elapsed >= 35000L) {
+                        // Auto-send after 1.25s of silence once user spoke, or max 35s utterance
+                        if (silenceMs >= 1250L || elapsed >= 35000L) {
                             val cb = vadOnAutoStop
-                            val file = stopRecordingForWhisper()
+                            val restartCb = vadOnSilenceRestart
+                            val file = stopRecordingForWhisperImmediate()
                             if (file != null && cb != null) {
                                 cb(file)
                             } else {
-                                vadOnSilenceRestart?.invoke()
+                                restartCb?.invoke()
                             }
                             return
                         }
@@ -196,22 +204,24 @@ class SpeechEngine(private val context: Context) {
         speedMultiplier: Float = 1.0f,
         onDone: (() -> Unit)? = null
     ) {
-        val cleanText = text.replace(vocalCueRegex, "").trim()
-        if (!ttsReady || cleanText.isBlank()) {
-            onDone?.invoke()
-            return
+        runOnMain {
+            val cleanText = text.replace(vocalCueRegex, "").trim()
+            if (!ttsReady || cleanText.isBlank()) {
+                onDone?.invoke()
+                return@runOnMain
+            }
+            stopListeningImmediate()
+            stopAudioPlaybackOnly()
+            onSpeechFinishedCallback = onDone
+            selectBestLocalVoice(persona)
+            tts?.setPitch(persona.pitch)
+            tts?.setSpeechRate((persona.rate * speedMultiplier).coerceIn(0.55f, 1.8f))
+            val id = UUID.randomUUID().toString()
+            val params = Bundle().apply {
+                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, id)
+            }
+            tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, params, id)
         }
-        stopListening()
-        stopAudioPlaybackOnly()
-        onSpeechFinishedCallback = onDone
-        selectBestLocalVoice(persona)
-        tts?.setPitch(persona.pitch)
-        tts?.setSpeechRate((persona.rate * speedMultiplier).coerceIn(0.55f, 1.8f))
-        val id = UUID.randomUUID().toString()
-        val params = Bundle().apply {
-            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, id)
-        }
-        tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, params, id)
     }
 
     // ----------------- Smart Cloud Audio Playback (AudioTrack for WAV + MediaPlayer for MP3/etc) -----------------
@@ -301,14 +311,14 @@ class SpeechEngine(private val context: Context) {
         onDone: (() -> Unit)? = null,
         onError: (String) -> Unit
     ) {
-        mainHandler.post {
-            stopListening()
-            stopSpeaking()
+        runOnMain {
+            stopListeningImmediate()
+            stopSpeakingImmediate()
             try {
                 val bytes = file.readBytes()
                 if (bytes.size < 44) {
                     onError("Audio file too small (${bytes.size} bytes)")
-                    return@post
+                    return@runOnMain
                 }
 
                 val parsedWav = parseWavHeader(bytes)
@@ -555,11 +565,15 @@ class SpeechEngine(private val context: Context) {
         mediaPlayer = null
     }
 
-    fun stopSpeaking() {
+    private fun stopSpeakingImmediate() {
         onSpeechFinishedCallback = null
         runCatching { tts?.stop() }
         stopAudioPlaybackOnly()
         _isSpeaking.value = false
+    }
+
+    fun stopSpeaking() {
+        runOnMain { stopSpeakingImmediate() }
     }
 
     // ----------------- Android Native STT -----------------
@@ -567,16 +581,15 @@ class SpeechEngine(private val context: Context) {
         onResult: (String) -> Unit,
         onError: (Int, String) -> Unit
     ) {
-        mainHandler.post {
-            stopSpeaking()
+        runOnMain {
+            stopSpeakingImmediate()
+            stopListeningImmediate()
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                 onError(-1, "Android speech recognition is unavailable. Switch Voice Input to Groq Whisper in Settings.")
-                return@post
+                return@runOnMain
             }
 
             try {
-                speechRecognizer?.cancel()
-                speechRecognizer?.destroy()
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
                     setRecognitionListener(object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {
@@ -671,9 +684,9 @@ class SpeechEngine(private val context: Context) {
         onSilenceRestart: (() -> Unit)? = null,
         onError: (String) -> Unit
     ) {
-        mainHandler.post {
-            stopSpeaking()
-            stopListening()
+        runOnMain {
+            stopSpeakingImmediate()
+            stopListeningImmediate()
             try {
                 if (outputFile.exists()) outputFile.delete()
                 val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -683,7 +696,7 @@ class SpeechEngine(private val context: Context) {
                     MediaRecorder()
                 }
                 recorder.apply {
-                    setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
                     setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                     setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                     setAudioSamplingRate(16000)
@@ -703,7 +716,7 @@ class SpeechEngine(private val context: Context) {
                 vadSpeechDetected = false
                 vadConsecutiveSpeechTicks = 0
                 vadLastSpeechMs = vadStartMs
-                vadNoiseFloor = 600f
+                vadNoiseFloor = 500f
                 vadCalibrationSamples = 0
                 _vadHearingSpeech.value = false
 
@@ -719,7 +732,7 @@ class SpeechEngine(private val context: Context) {
         }
     }
 
-    fun stopRecordingForWhisper(): File? {
+    private fun stopRecordingForWhisperImmediate(): File? {
         if (!isRecordingWhisper) return null
         isRecordingWhisper = false
         vadEnabled = false
@@ -744,29 +757,34 @@ class SpeechEngine(private val context: Context) {
         }
     }
 
-    fun stopListening() {
-        mainHandler.post {
-            if (isRecordingWhisper) {
-                stopRecordingForWhisper()
-            }
-            try {
-                speechRecognizer?.cancel()
-                speechRecognizer?.stopListening()
-            } catch (_: Exception) {
-            }
-            _isListening.value = false
-            _vadHearingSpeech.value = false
-            _audioLevel.value = 0f
+    fun stopRecordingForWhisper(): File? {
+        return stopRecordingForWhisperImmediate()
+    }
+
+    private fun stopListeningImmediate() {
+        if (isRecordingWhisper) {
+            stopRecordingForWhisperImmediate()
         }
+        try {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+            speechRecognizer = null
+        } catch (_: Exception) {
+        }
+        _isListening.value = false
+        _vadHearingSpeech.value = false
+        _audioLevel.value = 0f
+    }
+
+    fun stopListening() {
+        runOnMain { stopListeningImmediate() }
     }
 
     fun shutdown() {
-        mainHandler.post {
-            stopRecordingForWhisper()
-            speechRecognizer?.destroy()
-            speechRecognizer = null
+        runOnMain {
+            stopListeningImmediate()
+            stopSpeakingImmediate()
         }
-        stopSpeaking()
         tts?.shutdown()
         tts = null
     }
