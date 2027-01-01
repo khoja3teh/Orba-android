@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.orba.app.model.AppTab
+import com.orba.app.ui.components.DictationColors
 import com.orba.app.ui.screens.*
 import com.orba.app.ui.theme.*
 import com.orba.app.viewmodel.OrbaViewModel
@@ -53,6 +54,7 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
     val showSettings by vm.showSettingsSheet.collectAsState()
     val orbState by vm.orbState.collectAsState()
     val audioLevel by vm.speechEngine.audioLevel.collectAsState()
+    val audioPitch by vm.speechEngine.audioPitch.collectAsState()
     val vadHearingSpeech by vm.speechEngine.vadHearingSpeech.collectAsState()
     val partialTranscript by vm.speechEngine.partialText.collectAsState()
     val toastMsg by vm.toastMessage.collectAsState()
@@ -123,6 +125,40 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
         }
     }
 
+    if (activeConversation != null) {
+        // Full-bleed edge-to-edge #1d2733 slate navy screen so EdgeLight wraps the physical edges!
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = DictationColors.Background
+        ) {
+            ConversationScreen(
+                conversation = activeConversation!!,
+                settings = appData.settings,
+                orbState = orbState,
+                audioLevel = audioLevel,
+                audioPitch = audioPitch,
+                vadHearingSpeech = vadHearingSpeech,
+                partialTranscript = partialTranscript,
+                onRequestMicAndListen = { requestMicAndListen() },
+                onStopOrPauseListening = { vm.pauseOrStopVoiceInput() },
+                onCancelTurn = { vm.cancelActiveTurn() },
+                onRetryTurn = {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) vm.retryTurn() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onSendTypedMessage = { vm.sendUserMessage(it) },
+                onReplay = { text, slow -> vm.replayMessage(text, slow) },
+                onTapWordToSave = { word, ctx -> vm.saveWordFromChat(word, ctx) },
+                onToggleHandsfree = { enabled -> vm.setHandsfreeInConversation(enabled) },
+                onEndConversation = { vm.endConversation() }
+            )
+        }
+        return
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -130,26 +166,6 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
         color = WarmBackground
     ) {
         when {
-            activeConversation != null -> {
-                ConversationScreen(
-                    conversation = activeConversation!!,
-                    settings = appData.settings,
-                    orbState = orbState,
-                    audioLevel = audioLevel,
-                    vadHearingSpeech = vadHearingSpeech,
-                    partialTranscript = partialTranscript,
-                    onRequestMicAndListen = { requestMicAndListen() },
-                    onStopOrPauseListening = { vm.pauseOrStopVoiceInput() },
-                    onSendTypedMessage = { vm.sendUserMessage(it) },
-                    onReplay = { text, slow -> vm.replayMessage(text, slow) },
-                    onTapWordToSave = { word, ctx -> vm.saveWordFromChat(word, ctx) },
-                    onToggleHandsfree = { enabled -> vm.setHandsfreeInConversation(enabled) },
-                    onCycleBeamVariant = { vm.cycleBeamVariant() },
-                    onToggleDarkCall = { vm.toggleVoiceCallDarkTheme() },
-                    onEndConversation = { vm.endConversation() }
-                )
-            }
-
             showCourses -> {
                 CoursesScreen(
                     completedLessonIds = appData.completedLessonIds,

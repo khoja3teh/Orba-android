@@ -68,6 +68,9 @@ class SpeechEngine(private val context: Context) {
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
 
+    private val _audioPitch = MutableStateFlow(0.5f)
+    val audioPitch: StateFlow<Float> = _audioPitch.asStateFlow()
+
     private val _vadHearingSpeech = MutableStateFlow(false)
     val vadHearingSpeech: StateFlow<Boolean> = _vadHearingSpeech.asStateFlow()
 
@@ -102,6 +105,7 @@ class SpeechEngine(private val context: Context) {
                     override fun onDone(utteranceId: String?) {
                         _isSpeaking.value = false
                         _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
                         val cb = onSpeechFinishedCallback
                         onSpeechFinishedCallback = null
                         onSpeechStartedCallback = null
@@ -114,6 +118,7 @@ class SpeechEngine(private val context: Context) {
                     override fun onError(utteranceId: String?) {
                         _isSpeaking.value = false
                         _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
                         onSpeechStartedCallback = null
                         onSpeechFinishedCallback = null
                     }
@@ -266,22 +271,32 @@ class SpeechEngine(private val context: Context) {
         }
     }
 
-    private fun computeChunkLevel16Bit(pcm: ByteArray, offset: Int, length: Int): Float {
+    private fun computeChunkMetrics16Bit(pcm: ByteArray, offset: Int, length: Int): Pair<Float, Float> {
         var sumSq = 0.0
         var count = 0
+        var zeroCrossings = 0
+        var prevSign = 0
         var i = offset
         val end = (offset + length - 1).coerceAtMost(pcm.size - 1)
         while (i < end) {
             val lo = pcm[i].toInt() and 0xFF
             val hi = pcm[i + 1].toInt()
-            val s = ((hi shl 8) or lo).toDouble()
-            sumSq += s * s
+            val s = (hi shl 8) or lo
+            sumSq += s.toDouble() * s.toDouble()
+            val sign = if (s > 120) 1 else if (s < -120) -1 else 0
+            if (sign != 0) {
+                if (prevSign != 0 && sign != prevSign) zeroCrossings++
+                prevSign = sign
+            }
             count++
-            i += 4 // stride 2 samples for fast meter
+            i += 2
         }
-        if (count == 0) return 0f
+        if (count == 0) return 0f to 0.5f
         val rms = sqrt(sumSq / count)
-        return (rms / 6200.0).toFloat().coerceIn(0f, 1f)
+        val lvl = (rms / 6200.0).toFloat().coerceIn(0f, 1f)
+        val zcrPer100 = (zeroCrossings * 100f) / count.coerceAtLeast(1)
+        val pitch = if (lvl > 0.05f) ((zcrPer100 - 3.0f) / 20.0f).coerceIn(0f, 1f) else 0.5f
+        return lvl to pitch
     }
 
     private fun repairWavHeaderInPlace(file: File, bytes: ByteArray, wav: ParsedWav) {
@@ -326,6 +341,7 @@ class SpeechEngine(private val context: Context) {
             } catch (e: Exception) {
                 _isSpeaking.value = false
                 _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
                 onError(e.message ?: "Failed to read audio.")
             }
         }
@@ -437,9 +453,12 @@ class SpeechEngine(private val context: Context) {
                 while (offset < pcmData.size && !audioStopFlag.get()) {
                     val toWrite = minOf(chunkSize, pcmData.size - offset)
                     if (encoding == AudioFormat.ENCODING_PCM_16BIT) {
-                        _audioLevel.value = computeChunkLevel16Bit(pcmData, offset, toWrite)
+                        val (lvl, pitch) = computeChunkMetrics16Bit(pcmData, offset, toWrite)
+                        _audioLevel.value = lvl
+                        _audioPitch.value = pitch
                     } else {
                         _audioLevel.value = 0.45f
+                        _audioPitch.value = 0.5f
                     }
                     val written = track.write(pcmData, offset, toWrite, AudioTrack.WRITE_BLOCKING)
                     if (written <= 0) break
@@ -479,6 +498,7 @@ class SpeechEngine(private val context: Context) {
                 if (activeAudioTrack === track) activeAudioTrack = null
                 _isSpeaking.value = false
                 _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
 
                 if (!wasStopped && onDone != null) {
                     mainHandler.post { onDone() }
@@ -488,6 +508,7 @@ class SpeechEngine(private val context: Context) {
                 if (activeAudioTrack === track) activeAudioTrack = null
                 _isSpeaking.value = false
                 _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
                 if (!audioStopFlag.get()) {
                     mainHandler.post { onError("AudioTrack error: ${e.message}") }
                 }
@@ -531,6 +552,7 @@ class SpeechEngine(private val context: Context) {
                 setOnCompletionListener { player ->
                     _isSpeaking.value = false
                     _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
                     runCatching { player.release() }
                     if (mediaPlayer === player) mediaPlayer = null
                     onDone?.invoke()
@@ -538,6 +560,7 @@ class SpeechEngine(private val context: Context) {
                 setOnErrorListener { player, what, extra ->
                     _isSpeaking.value = false
                     _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
                     runCatching { player.release() }
                     if (mediaPlayer === player) mediaPlayer = null
                     val headHex = bytes.take(8).joinToString("") { String.format(Locale.US, "%02X", it) }
@@ -550,6 +573,7 @@ class SpeechEngine(private val context: Context) {
         } catch (e: Exception) {
             _isSpeaking.value = false
             _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
             onError(e.message ?: "Failed to play neural audio.")
         }
     }
@@ -581,6 +605,7 @@ class SpeechEngine(private val context: Context) {
         stopAudioPlaybackOnly()
         _isSpeaking.value = false
         _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
     }
 
     fun stopSpeaking() {
@@ -623,12 +648,14 @@ class SpeechEngine(private val context: Context) {
                             _isListening.value = false
                             _vadHearingSpeech.value = false
                             _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
                         }
 
                         override fun onError(error: Int) {
                             _isListening.value = false
                             _vadHearingSpeech.value = false
                             _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
                             val msg = when (error) {
                                 SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that. Tap mic to try again."
                                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected."
@@ -646,6 +673,7 @@ class SpeechEngine(private val context: Context) {
                             _isListening.value = false
                             _vadHearingSpeech.value = false
                             _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val best = matches?.firstOrNull()?.trim().orEmpty()
                             _partialText.value = ""
@@ -663,6 +691,10 @@ class SpeechEngine(private val context: Context) {
                                 .orEmpty()
                             if (partial.isNotBlank()) {
                                 _partialText.value = partial
+                                val lastWord = partial.trim().substringAfterLast(' ')
+                                val hash = lastWord.fold(0) { acc, ch -> (acc * 31 + ch.code) and 0xFFFF }
+                                val lenBias = (1f - (lastWord.length.coerceAtMost(12) / 16f)) * 0.35f
+                                _audioPitch.value = (((hash % 100) / 150f) + lenBias).coerceIn(0.1f, 0.95f)
                             }
                         }
 
@@ -783,15 +815,28 @@ class SpeechEngine(private val context: Context) {
                         if (read <= 0) continue
 
                         var sumSq = 0.0
+                        var zcr = 0
+                        var prevSign = 0
                         for (i in 0 until read) {
                             val s = shortBuf[i].toInt()
                             sumSq += s.toDouble() * s.toDouble()
+                            val sign = if (s > 120) 1 else if (s < -120) -1 else 0
+                            if (sign != 0) {
+                                if (prevSign != 0 && sign != prevSign) zcr++
+                                prevSign = sign
+                            }
                             byteBuf[i * 2] = (s and 0xFF).toByte()
                             byteBuf[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
                         }
                         val rms = sqrt(sumSq / read).toFloat()
                         val normalized = ((rms - noiseFloor * 0.5f) / 3800f).coerceIn(0f, 1f)
                         _audioLevel.value = normalized
+                        if (normalized > 0.06f) {
+                            val zcrPer100 = (zcr * 100f) / read.coerceAtLeast(1)
+                            _audioPitch.value = ((zcrPer100 - 3.5f) / 22.0f).coerceIn(0f, 1f)
+                        } else {
+                            _audioPitch.value = 0.5f
+                        }
 
                         val frameBytes = byteBuf.copyOf(read * 2)
 
@@ -861,6 +906,7 @@ class SpeechEngine(private val context: Context) {
                     _isListening.value = false
                     _vadHearingSpeech.value = false
                     _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
 
                     if (!recordStopFlag.get() && autoStopOnSilence) {
                         val readyFile = autoTriggeredFile
@@ -922,6 +968,7 @@ class SpeechEngine(private val context: Context) {
         _isListening.value = false
         _vadHearingSpeech.value = false
         _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
 
         val outFile = activeRecordOutputFile
         activeRecordOutputFile = null
@@ -950,6 +997,7 @@ class SpeechEngine(private val context: Context) {
         _isListening.value = false
         _vadHearingSpeech.value = false
         _audioLevel.value = 0f
+        _audioPitch.value = 0.5f
     }
 
     fun stopListening() {

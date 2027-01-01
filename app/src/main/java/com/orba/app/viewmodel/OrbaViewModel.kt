@@ -155,6 +155,36 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+
+    fun cancelActiveTurn() {
+        autoListenJob?.cancel()
+        cancelPendingRequestSafely()
+        cancelTtsSafely()
+        speechEngine.stopSpeaking()
+        speechEngine.stopListening()
+        _activeConversation.value = _activeConversation.value?.copy(
+            isThinking = false,
+            thinkingStage = null,
+            handsfreePaused = true,
+            statusBanner = null
+        )
+    }
+
+    fun retryTurn() {
+        autoListenJob?.cancel()
+        cancelPendingRequestSafely()
+        cancelTtsSafely()
+        speechEngine.stopSpeaking()
+        speechEngine.stopListening()
+        _activeConversation.value = _activeConversation.value?.copy(
+            isThinking = false,
+            thinkingStage = null,
+            handsfreePaused = false,
+            statusBanner = null
+        )
+        startVoiceInput(isAutoHandsfree = false)
+    }
+
     fun setHandsfreeInConversation(enabled: Boolean) {
         updateSettings { it.copy(handsfree = enabled) }
         val conv = _activeConversation.value ?: return
