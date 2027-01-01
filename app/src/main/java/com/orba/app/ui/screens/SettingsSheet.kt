@@ -244,7 +244,7 @@ fun SettingsBottomSheet(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text("Speaking Speed", fontWeight = FontWeight.SemiBold)
-                            Text("${String.format("%.2fx", settings.speechSpeed)}", color = AccentCoral, fontWeight = FontWeight.Bold)
+                            Text(String.format(java.util.Locale.US, "%.2fx", settings.speechSpeed), color = AccentCoral, fontWeight = FontWeight.Bold)
                         }
                         Slider(
                             value = settings.speechSpeed,

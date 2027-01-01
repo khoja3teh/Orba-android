@@ -266,7 +266,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         if (userMessages.isEmpty()) return
 
         val wordsSpoken = userMessages.sumOf { msg ->
-            msg.text.trim().split(Regex("\s+")).count { it.isNotBlank() }
+            msg.text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
         }
         val durationSec = ((System.currentTimeMillis() - conv.startedAt) / 1000L).coerceAtLeast(10L)
 
@@ -306,12 +306,12 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
     // ----------------- Vocab & Decks -----------------
     fun saveWordFromChat(rawWord: String, sentenceContext: String) {
-        val cleanWord = rawWord.trim().trim { !it.isLetterOrDigit() && it != '-' && it != ''' }
+        val cleanWord = rawWord.trim().trim { !it.isLetterOrDigit() && it != '-' && it != '\'' }
         if (cleanWord.length < 2) return
 
         val existing = _appData.value.words.find { it.word.equals(cleanWord, ignoreCase = true) }
         if (existing != null) {
-            showToast(""$cleanWord" is already in your Vocab!")
+            showToast("\"$cleanWord\" is already in your Vocab!")
             return
         }
 
@@ -325,7 +325,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         val updated = _appData.value.copy(words = listOf(newWord) + _appData.value.words)
         _appData.value = updated
         repository.save(updated)
-        showToast("Saved "$cleanWord" to My words")
+        showToast("Saved \"$cleanWord\" to My words")
 
         // Enrich meaning asynchronously if API key is configured
         viewModelScope.launch {
@@ -365,7 +365,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         val updated = _appData.value.copy(words = listOf(item) + _appData.value.words)
         _appData.value = updated
         repository.save(updated)
-        showToast("Added "$clean"")
+        showToast("Added \"$clean\"")
     }
 
     fun toggleWordPracticeState(wordId: String, needsPractice: Boolean) {
@@ -395,7 +395,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         val updated = _appData.value.copy(decks = _appData.value.decks + deck)
         _appData.value = updated
         repository.save(updated)
-        showToast("Created deck "$clean"")
+        showToast("Created deck \"$clean\"")
     }
 
     // ----------------- Backup & Restore -----------------

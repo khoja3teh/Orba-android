@@ -60,7 +60,7 @@ class AiClient {
         if (settings.apiKey.isBlank()) {
             return@withContext Result.success("Saved word (add API key for instant meaning & Persian translation)")
         }
-        val prompt = "Give a very concise explanation (max 2 lines) for the English word "$word" as used in: "$sentenceContext". Include its Persian meaning and a tiny natural example."
+        val prompt = "Give a very concise explanation (max 2 lines) for the English word \"$word\" as used in: \"$sentenceContext\". Include its Persian meaning and a tiny natural example."
         val dummyHistory = listOf(ChatMessage(isUser = true, text = prompt))
         return@withContext try {
             val raw = when (settings.provider) {
@@ -115,8 +115,8 @@ class AiClient {
         val cleaned = raw.trim()
         if (!isTutorMode) return AiReplyResult(replyText = cleaned, tutorTip = null)
 
-        val replyRegex = Regex("(?is)REPLY:\s*(.*?)(?=\n\s*TIP:|$)")
-        val tipRegex = Regex("(?is)TIP:\s*(.*)$")
+        val replyRegex = Regex("(?is)REPLY:\\s*(.*?)(?=\\n\\s*TIP:|\\z)")
+        val tipRegex = Regex("(?is)TIP:\\s*(.*)")
 
         val replyMatch = replyRegex.find(cleaned)?.groupValues?.get(1)?.trim()
         val tipMatch = tipRegex.find(cleaned)?.groupValues?.get(1)?.trim()

@@ -133,7 +133,7 @@ fun VocabScreen(
                                     }
                                     if (item.example.isNotBlank()) {
                                         Spacer(Modifier.height(4.dp))
-                                        Text(""${item.example}"", fontSize = 12.sp, color = TextMuted)
+                                        Text("\"${item.example}\"", fontSize = 12.sp, color = TextMuted)
                                     }
                                 }
                                 IconButton(onClick = { onDeleteWord(item.id) }) {
@@ -436,7 +436,7 @@ private fun FlashcardStudyView(
                     if (current.example.isNotBlank()) {
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = ""${current.example}"",
+                            text = "\"${current.example}\"",
                             fontSize = 14.sp,
                             color = TextMuted,
                             textAlign = TextAlign.Center

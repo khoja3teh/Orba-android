@@ -107,7 +107,7 @@ fun ConversationScreen(
                 )
                 Text(
                     text = when (orbState) {
-                        OrbState.LISTENING -> if (partialTranscript.isNotBlank()) ""$partialTranscript"" else "Listening..."
+                        OrbState.LISTENING -> if (partialTranscript.isNotBlank()) "\"$partialTranscript\"" else "Listening..."
                         OrbState.THINKING -> "Thinking..."
                         OrbState.SPEAKING -> "Speaking..."
                         OrbState.IDLE -> "Tap mic or Orb to speak • Tap any word to save"
