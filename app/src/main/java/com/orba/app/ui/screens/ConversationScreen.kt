@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.sp
 import com.orba.app.model.AppSettings
 import com.orba.app.model.ChatMessage
 import com.orba.app.model.OrbState
+import com.orba.app.model.SttEngine
+import com.orba.app.model.TtsEngine
 import com.orba.app.ui.components.AloaOrb
 import com.orba.app.ui.theme.*
 import com.orba.app.viewmodel.ActiveConversation
@@ -74,10 +76,12 @@ fun ConversationScreen(
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
+                val voiceTag = if (settings.ttsEngine == TtsEngine.GROQ_ORPHEUS) "Orpheus Voice" else if (settings.ttsEngine == TtsEngine.OPENAI_TTS) "Cloud Voice" else "Device Voice"
                 Text(
-                    text = "${settings.persona.displayName} • ${if (conversation.isTutorMode) "Tutor On" else "Free Chat"}",
-                    fontSize = 12.sp,
-                    color = TextMuted
+                    text = "${settings.persona.displayName} • $voiceTag • ${if (conversation.isTutorMode) "Tutor" else "Chat"}",
+                    fontSize = 11.sp,
+                    color = TextMuted,
+                    maxLines = 1
                 )
             }
             FilterChip(
@@ -107,7 +111,15 @@ fun ConversationScreen(
                 )
                 Text(
                     text = when (orbState) {
-                        OrbState.LISTENING -> if (partialTranscript.isNotBlank()) "\"$partialTranscript\"" else "Listening..."
+                        OrbState.LISTENING -> {
+                            if (settings.sttEngine == SttEngine.GROQ_WHISPER) {
+                                "Recording (Whisper)... Tap Stop to send"
+                            } else if (partialTranscript.isNotBlank()) {
+                                "\"$partialTranscript\""
+                            } else {
+                                "Listening..."
+                            }
+                        }
                         OrbState.THINKING -> "Thinking..."
                         OrbState.SPEAKING -> "Speaking..."
                         OrbState.IDLE -> "Tap mic or Orb to speak • Tap any word to save"
@@ -249,6 +261,10 @@ private fun ChatBubbleItem(
     onReplay: (String, Boolean) -> Unit,
     onTapWord: (String) -> Unit
 ) {
+    val displayText = remember(message.text) {
+        message.text.replace(Regex("\\[[^\\]]+\\]"), "").replace(Regex("\\s+"), " ").trim()
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start
@@ -273,12 +289,11 @@ private fun ChatBubbleItem(
                         lineHeight = 21.sp
                     )
                 } else {
-                    // Clickable words so user can save any word to Vocab with 1 tap!
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        message.text.split(" ").forEach { token ->
+                        displayText.split(" ").filter { it.isNotBlank() }.forEach { token ->
                             Text(
                                 text = token,
                                 color = PrimaryDark,
@@ -324,7 +339,6 @@ private fun ChatBubbleItem(
             }
         }
 
-        // Tutor Coaching Card under User Message
         if (message.isUser && !message.tutorFeedback.isNullOrBlank()) {
             Spacer(Modifier.height(6.dp))
             Surface(

@@ -56,6 +56,9 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
     val partialTranscript by vm.speechEngine.partialText.collectAsState()
     val toastMsg by vm.toastMessage.collectAsState()
     val connectionTestState by vm.connectionTestState.collectAsState()
+    val ttsTestState by vm.ttsTestState.collectAsState()
+    val availableModels by vm.availableModels.collectAsState()
+    val isLoadingModels by vm.isLoadingModels.collectAsState()
 
     LaunchedEffect(toastMsg) {
         if (!toastMsg.isNullOrBlank()) {
@@ -64,7 +67,6 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
         }
     }
 
-    // Mic Permission Launcher
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -87,7 +89,6 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
         }
     }
 
-    // SAF JSON Backup Exporter
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -103,7 +104,6 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
         }
     }
 
-    // SAF JSON Backup Importer
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -183,7 +183,6 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
                         )
                     }
 
-                    // Floating Pill Bottom Navigation Bar (Aloa Style)
                     FloatingBottomNavBar(
                         currentTab = currentTab,
                         onSelectTab = { vm.selectTab(it) },
@@ -199,10 +198,15 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
             SettingsBottomSheet(
                 settings = appData.settings,
                 connectionTestState = connectionTestState,
+                ttsTestState = ttsTestState,
+                availableModels = availableModels,
+                isLoadingModels = isLoadingModels,
                 onDismiss = { vm.openSettings(false) },
                 onPreviewPersona = { vm.previewPersona(it) },
                 onUpdateSettings = { vm.updateSettings(it) },
                 onTestConnection = { vm.testApiConnection() },
+                onTestVoice = { vm.testVoiceEngine() },
+                onFetchModels = { vm.fetchModels() },
                 onExportBackup = { exportLauncher.launch("orba_backup.json") },
                 onImportBackup = { importLauncher.launch(arrayOf("application/json", "*/*")) }
             )

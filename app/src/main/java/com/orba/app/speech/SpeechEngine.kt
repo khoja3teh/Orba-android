@@ -2,6 +2,10 @@ package com.orba.app.speech
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,10 +14,12 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import com.orba.app.model.PersonaId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 
@@ -23,6 +29,10 @@ class SpeechEngine(private val context: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var recordingFile: File? = null
+    private var isRecordingWhisper = false
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -37,6 +47,16 @@ class SpeechEngine(private val context: Context) {
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
 
     private var onSpeechFinishedCallback: (() -> Unit)? = null
+    private val vocalCueRegex = Regex("\\[[^\\]]+\\]")
+
+    private val amplitudePoller = object : Runnable {
+        override fun run() {
+            if (!isRecordingWhisper) return
+            val amp = runCatching { mediaRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+            _audioLevel.value = (amp / 14000f).coerceIn(0f, 1f)
+            mainHandler.postDelayed(this, 85L)
+        }
+    }
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -67,33 +87,116 @@ class SpeechEngine(private val context: Context) {
         }
     }
 
-    fun speak(
+    private fun selectBestLocalVoice(persona: PersonaId) {
+        val voices = runCatching { tts?.voices }.getOrNull() ?: return
+        val enUsVoices = voices
+            .filter { it.locale == Locale.US && !it.isNetworkConnectionRequired }
+            .sortedByDescending { it.quality }
+        if (enUsVoices.isEmpty()) return
+
+        // Spread personas across available high-quality local voices so they sound distinct
+        val chosen: Voice = when (persona) {
+            PersonaId.DEFAULT -> enUsVoices.getOrElse(0) { enUsVoices.first() }
+            PersonaId.CUTE -> enUsVoices.getOrElse(1) { enUsVoices.first() }
+            PersonaId.MEAN -> enUsVoices.getOrElse(2) { enUsVoices.first() }
+            PersonaId.CRAZY -> enUsVoices.getOrElse(3) { enUsVoices.first() }
+        }
+        runCatching { tts?.voice = chosen }
+    }
+
+    fun speakLocal(
         text: String,
         persona: PersonaId,
         speedMultiplier: Float = 1.0f,
         onDone: (() -> Unit)? = null
     ) {
-        if (!ttsReady || text.isBlank()) {
+        val cleanText = text.replace(vocalCueRegex, "").trim()
+        if (!ttsReady || cleanText.isBlank()) {
             onDone?.invoke()
             return
         }
         stopListening()
+        stopMediaPlayerOnly()
         onSpeechFinishedCallback = onDone
+        selectBestLocalVoice(persona)
         tts?.setPitch(persona.pitch)
         tts?.setSpeechRate((persona.rate * speedMultiplier).coerceIn(0.55f, 1.8f))
         val id = UUID.randomUUID().toString()
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, id)
         }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, id)
+        tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, params, id)
+    }
+
+    fun playAudioFile(
+        file: File,
+        speed: Float = 1.0f,
+        onDone: (() -> Unit)? = null,
+        onError: (String) -> Unit
+    ) {
+        mainHandler.post {
+            stopListening()
+            stopSpeaking()
+            try {
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    setDataSource(file.absolutePath)
+                    setOnPreparedListener { player ->
+                        runCatching {
+                            val clampedSpeed = speed.coerceIn(0.6f, 1.5f)
+                            if (clampedSpeed != 1.0f) {
+                                player.playbackParams = player.playbackParams.setSpeed(clampedSpeed)
+                            }
+                        }
+                        _isSpeaking.value = true
+                        player.start()
+                    }
+                    setOnCompletionListener { player ->
+                        _isSpeaking.value = false
+                        runCatching { player.release() }
+                        if (mediaPlayer === player) mediaPlayer = null
+                        onDone?.invoke()
+                    }
+                    setOnErrorListener { player, what, extra ->
+                        _isSpeaking.value = false
+                        runCatching { player.release() }
+                        if (mediaPlayer === player) mediaPlayer = null
+                        onError("Audio playback error ($what/$extra)")
+                        true
+                    }
+                    prepareAsync()
+                }
+                mediaPlayer = mp
+            } catch (e: Exception) {
+                _isSpeaking.value = false
+                onError(e.message ?: "Failed to play neural audio.")
+            }
+        }
+    }
+
+    private fun stopMediaPlayerOnly() {
+        runCatching {
+            mediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+        }
+        mediaPlayer = null
     }
 
     fun stopSpeaking() {
         onSpeechFinishedCallback = null
-        tts?.stop()
+        runCatching { tts?.stop() }
+        stopMediaPlayerOnly()
         _isSpeaking.value = false
     }
 
+    // ----------------- Android Native STT -----------------
     fun startListening(
         onResult: (String) -> Unit,
         onError: (String) -> Unit
@@ -101,7 +204,7 @@ class SpeechEngine(private val context: Context) {
         mainHandler.post {
             stopSpeaking()
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                onError("Speech recognition service is not available on this device.")
+                onError("Android speech recognition is unavailable. Switch Voice Input to Groq Whisper in Settings.")
                 return@post
             }
 
@@ -184,8 +287,72 @@ class SpeechEngine(private val context: Context) {
         }
     }
 
+    // ----------------- Whisper Audio Recorder -----------------
+    fun startRecordingForWhisper(
+        outputFile: File,
+        onError: (String) -> Unit
+    ) {
+        mainHandler.post {
+            stopSpeaking()
+            stopListening()
+            try {
+                if (outputFile.exists()) outputFile.delete()
+                val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    MediaRecorder(context)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
+                }
+                recorder.apply {
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioSamplingRate(16000)
+                    setAudioEncodingBitRate(64000)
+                    setOutputFile(outputFile.absolutePath)
+                    prepare()
+                    start()
+                }
+                mediaRecorder = recorder
+                recordingFile = outputFile
+                isRecordingWhisper = true
+                _isListening.value = true
+                _partialText.value = ""
+                mainHandler.post(amplitudePoller)
+            } catch (e: Exception) {
+                isRecordingWhisper = false
+                _isListening.value = false
+                onError("Recorder failed: ${e.message}")
+            }
+        }
+    }
+
+    fun stopRecordingForWhisper(): File? {
+        if (!isRecordingWhisper) return null
+        isRecordingWhisper = false
+        mainHandler.removeCallbacks(amplitudePoller)
+        _isListening.value = false
+        _audioLevel.value = 0f
+        return try {
+            mediaRecorder?.stop()
+            mediaRecorder?.release()
+            mediaRecorder = null
+            val f = recordingFile
+            recordingFile = null
+            if (f != null && f.exists() && f.length() > 500L) f else null
+        } catch (_: Exception) {
+            runCatching { mediaRecorder?.release() }
+            mediaRecorder = null
+            recordingFile = null
+            null
+        }
+    }
+
     fun stopListening() {
         mainHandler.post {
+            if (isRecordingWhisper) {
+                stopRecordingForWhisper()
+            }
             try {
                 speechRecognizer?.stopListening()
             } catch (_: Exception) {
@@ -197,10 +364,11 @@ class SpeechEngine(private val context: Context) {
 
     fun shutdown() {
         mainHandler.post {
+            stopRecordingForWhisper()
             speechRecognizer?.destroy()
             speechRecognizer = null
         }
-        tts?.stop()
+        stopSpeaking()
         tts?.shutdown()
         tts = null
     }

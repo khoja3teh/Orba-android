@@ -7,8 +7,10 @@ import com.orba.app.data.LocalRepository
 import com.orba.app.model.*
 import com.orba.app.network.AiClient
 import com.orba.app.speech.SpeechEngine
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.io.File
 import java.time.LocalDate
 import java.util.UUID
 
@@ -24,6 +26,7 @@ data class ActiveConversation(
 )
 
 class OrbaViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
     private val repository = LocalRepository(application)
     private val aiClient = AiClient()
     val speechEngine = SpeechEngine(application)
@@ -49,14 +52,27 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
     private val _connectionTestState = MutableStateFlow<String?>(null)
     val connectionTestState: StateFlow<String?> = _connectionTestState.asStateFlow()
 
+    private val _ttsTestState = MutableStateFlow<String?>(null)
+    val ttsTestState: StateFlow<String?> = _ttsTestState.asStateFlow()
+
+    private val _availableModels = MutableStateFlow<List<String>>(emptyList())
+    val availableModels: StateFlow<List<String>> = _availableModels.asStateFlow()
+
+    private val _isLoadingModels = MutableStateFlow(false)
+    val isLoadingModels: StateFlow<Boolean> = _isLoadingModels.asStateFlow()
+
+    private val _isSynthesizingAudio = MutableStateFlow(false)
+    private var ttsJob: Job? = null
+
     val orbState: StateFlow<OrbState> = combine(
         speechEngine.isListening,
         speechEngine.isSpeaking,
+        _isSynthesizingAudio,
         _activeConversation
-    ) { listening, speaking, conv ->
+    ) { listening, speaking, synthesizing, conv ->
         when {
             listening -> OrbState.LISTENING
-            conv?.isThinking == true -> OrbState.THINKING
+            conv?.isThinking == true || synthesizing -> OrbState.THINKING
             speaking -> OrbState.SPEAKING
             else -> OrbState.IDLE
         }
@@ -72,7 +88,10 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openSettings(open: Boolean) {
         _showSettingsSheet.value = open
-        if (!open) _connectionTestState.value = null
+        if (!open) {
+            _connectionTestState.value = null
+            _ttsTestState.value = null
+        }
     }
 
     fun consumeToast() {
@@ -91,7 +110,23 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun previewPersona(persona: PersonaId) {
         updateSettings { it.copy(persona = persona) }
-        speechEngine.speak(persona.previewLine, persona, _appData.value.settings.speechSpeed)
+        speakWithEngine(
+            text = persona.previewLine,
+            persona = persona,
+            slow = false,
+            reportToSettingsTest = _showSettingsSheet.value
+        )
+    }
+
+    fun testVoiceEngine() {
+        val p = _appData.value.settings.persona
+        _ttsTestState.value = "Generating voice preview..."
+        speakWithEngine(
+            text = p.previewLine,
+            persona = p,
+            slow = false,
+            reportToSettingsTest = true
+        )
     }
 
     fun testApiConnection() {
@@ -101,6 +136,92 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
             _connectionTestState.value = result.fold(
                 onSuccess = { "✅ $it" },
                 onFailure = { "❌ ${it.message ?: "Failed"}" }
+            )
+        }
+    }
+
+    fun fetchModels() {
+        viewModelScope.launch {
+            _isLoadingModels.value = true
+            val result = aiClient.fetchAvailableModels(_appData.value.settings)
+            _isLoadingModels.value = false
+            result.fold(
+                onSuccess = { list ->
+                    _availableModels.value = list
+                    if (list.isEmpty()) showToast("No chat models returned.")
+                    else showToast("Loaded ${list.size} active models!")
+                },
+                onFailure = { err ->
+                    _connectionTestState.value = "❌ ${err.message}"
+                }
+            )
+        }
+    }
+
+    private fun speakWithEngine(
+        text: String,
+        persona: PersonaId,
+        slow: Boolean = false,
+        reportToSettingsTest: Boolean = false,
+        onDone: (() -> Unit)? = null
+    ) {
+        ttsJob?.cancel()
+        speechEngine.stopSpeaking()
+
+        val settings = _appData.value.settings
+        val speed = if (slow) 0.72f else settings.speechSpeed
+
+        val useCloud = settings.ttsEngine != TtsEngine.ANDROID_LOCAL && settings.effectiveTtsApiKey().isNotBlank()
+        if (!useCloud) {
+            if (reportToSettingsTest) {
+                _ttsTestState.value = if (settings.ttsEngine == TtsEngine.ANDROID_LOCAL) {
+                    "✅ Playing Android device voice"
+                } else {
+                    "⚠️ Add API key to use Cloud Neural Voice (playing device fallback)"
+                }
+            }
+            speechEngine.speakLocal(text, persona, speed, onDone)
+            return
+        }
+
+        ttsJob = viewModelScope.launch {
+            _isSynthesizingAudio.value = true
+            val ext = if (settings.ttsEngine == TtsEngine.GROQ_ORPHEUS) "wav" else "mp3"
+            val outFile = File(appContext.cacheDir, "orba_tts_${System.currentTimeMillis()}.$ext")
+            // Clean old cached tts files
+            appContext.cacheDir.listFiles { f -> f.name.startsWith("orba_tts_") }?.forEach { old ->
+                if (old.name != outFile.name) old.delete()
+            }
+
+            val result = aiClient.synthesizeCloudSpeech(settings, text, persona, outFile)
+            _isSynthesizingAudio.value = false
+
+            result.fold(
+                onSuccess = { audioFile ->
+                    if (reportToSettingsTest) {
+                        _ttsTestState.value = "✅ Neural Voice OK (${settings.effectiveTtsVoice(persona)})"
+                    }
+                    speechEngine.playAudioFile(
+                        file = audioFile,
+                        speed = speed,
+                        onDone = onDone,
+                        onError = { err ->
+                            if (reportToSettingsTest) _ttsTestState.value = "❌ $err"
+                            speechEngine.speakLocal(text, persona, speed, onDone)
+                        }
+                    )
+                },
+                onFailure = { err ->
+                    val reason = err.message ?: "Cloud TTS failed"
+                    if (reportToSettingsTest) {
+                        _ttsTestState.value = "❌ $reason"
+                    } else {
+                        _activeConversation.value = _activeConversation.value?.copy(
+                            statusBanner = "$reason (using device voice fallback)"
+                        )
+                    }
+                    speechEngine.speakLocal(text, persona, speed, onDone)
+                }
             )
         }
     }
@@ -166,8 +287,8 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
             messages = listOf(initialMsg)
         )
         val settings = _appData.value.settings
-        speechEngine.speak(openingLine, settings.persona, settings.speechSpeed) {
-            if (settings.handsfree && _activeConversation.value != null) {
+        speakWithEngine(openingLine, settings.persona, slow = false) {
+            if (settings.handsfree && settings.sttEngine == SttEngine.ANDROID_NATIVE && _activeConversation.value != null) {
                 startVoiceInput()
             }
         }
@@ -176,18 +297,59 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
     fun startVoiceInput() {
         val conv = _activeConversation.value ?: return
         _activeConversation.value = conv.copy(statusBanner = null)
-        speechEngine.startListening(
-            onResult = { spokenText ->
-                sendUserMessage(spokenText)
-            },
-            onError = { err ->
-                _activeConversation.value = _activeConversation.value?.copy(statusBanner = err)
-            }
-        )
+        ttsJob?.cancel()
+        speechEngine.stopSpeaking()
+
+        val settings = _appData.value.settings
+        if (settings.sttEngine == SttEngine.GROQ_WHISPER) {
+            val recFile = File(appContext.cacheDir, "orba_whisper_in.m4a")
+            speechEngine.startRecordingForWhisper(
+                outputFile = recFile,
+                onError = { err ->
+                    _activeConversation.value = _activeConversation.value?.copy(statusBanner = err)
+                }
+            )
+        } else {
+            speechEngine.startListening(
+                onResult = { spokenText ->
+                    sendUserMessage(spokenText)
+                },
+                onError = { err ->
+                    _activeConversation.value = _activeConversation.value?.copy(statusBanner = err)
+                }
+            )
+        }
     }
 
     fun stopVoiceInput() {
-        speechEngine.stopListening()
+        val settings = _appData.value.settings
+        if (settings.sttEngine == SttEngine.GROQ_WHISPER) {
+            val recorded = speechEngine.stopRecordingForWhisper()
+            if (recorded == null) {
+                _activeConversation.value = _activeConversation.value?.copy(statusBanner = "Recording too short. Try again.")
+                return
+            }
+            val conv = _activeConversation.value ?: return
+            _activeConversation.value = conv.copy(isThinking = true, statusBanner = null)
+            viewModelScope.launch {
+                val res = aiClient.transcribeWhisper(settings, recorded)
+                recorded.delete()
+                res.fold(
+                    onSuccess = { transcript ->
+                        _activeConversation.value = _activeConversation.value?.copy(isThinking = false)
+                        sendUserMessage(transcript)
+                    },
+                    onFailure = { err ->
+                        _activeConversation.value = _activeConversation.value?.copy(
+                            isThinking = false,
+                            statusBanner = err.message ?: "Whisper transcription failed."
+                        )
+                    }
+                )
+            }
+        } else {
+            speechEngine.stopListening()
+        }
     }
 
     fun sendUserMessage(text: String) {
@@ -195,6 +357,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         val conv = _activeConversation.value ?: return
         if (trimmed.isEmpty() || conv.isThinking) return
 
+        ttsJob?.cancel()
         speechEngine.stopSpeaking()
 
         val userMsg = ChatMessage(isUser = true, text = trimmed)
@@ -217,7 +380,6 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
             val latestConv = _activeConversation.value ?: return@launch
             result.fold(
                 onSuccess = { reply ->
-                    // Attach tutor tip to the user's message so it displays right below what they said
                     val messagesWithFeedback = if (!reply.tutorTip.isNullOrBlank()) {
                         latestConv.messages.map { m ->
                             if (m.id == userMsg.id) m.copy(tutorFeedback = reply.tutorTip) else m
@@ -232,8 +394,8 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
                         isThinking = false
                     )
 
-                    speechEngine.speak(reply.replyText, settings.persona, settings.speechSpeed) {
-                        if (settings.handsfree && _activeConversation.value != null) {
+                    speakWithEngine(reply.replyText, settings.persona, slow = false) {
+                        if (settings.handsfree && settings.sttEngine == SttEngine.ANDROID_NATIVE && _activeConversation.value != null) {
                             startVoiceInput()
                         }
                     }
@@ -249,12 +411,12 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun replayMessage(text: String, slow: Boolean = false) {
-        val settings = _appData.value.settings
-        val speed = if (slow) 0.70f else settings.speechSpeed
-        speechEngine.speak(text, settings.persona, speed)
+        speakWithEngine(text, _appData.value.settings.persona, slow = slow)
     }
 
     fun endConversation() {
+        ttsJob?.cancel()
+        _isSynthesizingAudio.value = false
         speechEngine.stopSpeaking()
         speechEngine.stopListening()
 
@@ -315,10 +477,11 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val cleanContext = sentenceContext.replace(Regex("\\[[^\\]]+\\]"), "").trim()
         val newWord = VocabWord(
             word = cleanWord,
             meaning = "Loading explanation...",
-            example = sentenceContext,
+            example = cleanContext,
             deckId = "my_words",
             needsPractice = true
         )
@@ -327,9 +490,8 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         repository.save(updated)
         showToast("Saved \"$cleanWord\" to My words")
 
-        // Enrich meaning asynchronously if API key is configured
         viewModelScope.launch {
-            val res = aiClient.explainWord(_appData.value.settings, cleanWord, sentenceContext)
+            val res = aiClient.explainWord(_appData.value.settings, cleanWord, cleanContext)
             res.onSuccess { meaning ->
                 val cur = _appData.value
                 val patched = cur.copy(
@@ -405,7 +567,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun restoreFromJson(rawJson: String) {
         try {
-            val restored = repository.importJson(rawJson, _appData.value.settings.apiKey)
+            val restored = repository.importJson(rawJson, _appData.value.settings)
             _appData.value = restored
             showToast("Backup restored successfully!")
         } catch (e: Exception) {
@@ -415,6 +577,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        ttsJob?.cancel()
         speechEngine.shutdown()
     }
 }

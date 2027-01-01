@@ -29,13 +29,12 @@ class LocalRepository(context: Context) {
         return serialize(data, includeApiKey = includeApiKey)
     }
 
-    fun importJson(rawJson: String, currentApiKey: String): AppData {
+    fun importJson(rawJson: String, currentSettings: AppSettings): AppData {
         val imported = deserialize(rawJson)
-        val mergedSettings = if (imported.settings.apiKey.isBlank() && currentApiKey.isNotBlank()) {
-            imported.settings.copy(apiKey = currentApiKey)
-        } else {
-            imported.settings
-        }
+        val mergedSettings = imported.settings.copy(
+            apiKey = imported.settings.apiKey.ifBlank { currentSettings.apiKey },
+            ttsApiKey = imported.settings.ttsApiKey.ifBlank { currentSettings.ttsApiKey }
+        )
         val finalData = imported.copy(settings = mergedSettings)
         save(finalData)
         return finalData
@@ -43,7 +42,7 @@ class LocalRepository(context: Context) {
 
     private fun serialize(data: AppData, includeApiKey: Boolean): String {
         val root = JSONObject()
-        root.put("version", 1)
+        root.put("version", 2)
         root.put("streakDays", data.streakDays)
         root.put("lastPracticeDay", data.lastPracticeDay)
 
@@ -54,6 +53,13 @@ class LocalRepository(context: Context) {
             put("apiKey", if (includeApiKey) s.apiKey else "")
             put("customBaseUrl", s.customBaseUrl)
             put("modelName", s.modelName)
+            put("ttsEngine", s.ttsEngine.name)
+            put("ttsModel", s.ttsModel)
+            put("ttsCustomVoice", s.ttsCustomVoice)
+            put("ttsApiKey", if (includeApiKey) s.ttsApiKey else "")
+            put("ttsBaseUrl", s.ttsBaseUrl)
+            put("sttEngine", s.sttEngine.name)
+            put("whisperModel", s.whisperModel)
             put("handsfree", s.handsfree)
             put("tutorModeDefault", s.tutorModeDefault)
             put("speechSpeed", s.speechSpeed.toDouble())
@@ -123,8 +129,13 @@ class LocalRepository(context: Context) {
         val sObj = root.optJSONObject("settings") ?: JSONObject()
         val persona = runCatching { PersonaId.valueOf(sObj.optString("persona", "CRAZY")) }
             .getOrDefault(PersonaId.CRAZY)
-        val provider = runCatching { AiProvider.valueOf(sObj.optString("provider", "GEMINI")) }
-            .getOrDefault(AiProvider.GEMINI)
+        val provider = runCatching { AiProvider.valueOf(sObj.optString("provider", "GROQ")) }
+            .getOrDefault(AiProvider.GROQ)
+        val defaultTts = if (provider == AiProvider.GROQ) TtsEngine.GROQ_ORPHEUS else TtsEngine.ANDROID_LOCAL
+        val ttsEngine = runCatching { TtsEngine.valueOf(sObj.optString("ttsEngine", defaultTts.name)) }
+            .getOrDefault(defaultTts)
+        val sttEngine = runCatching { SttEngine.valueOf(sObj.optString("sttEngine", SttEngine.ANDROID_NATIVE.name)) }
+            .getOrDefault(SttEngine.ANDROID_NATIVE)
 
         val settings = AppSettings(
             persona = persona,
@@ -132,6 +143,13 @@ class LocalRepository(context: Context) {
             apiKey = sObj.optString("apiKey", ""),
             customBaseUrl = sObj.optString("customBaseUrl", ""),
             modelName = sObj.optString("modelName", provider.defaultModel),
+            ttsEngine = ttsEngine,
+            ttsModel = sObj.optString("ttsModel", "canopylabs/orpheus-v1-english"),
+            ttsCustomVoice = sObj.optString("ttsCustomVoice", ""),
+            ttsApiKey = sObj.optString("ttsApiKey", ""),
+            ttsBaseUrl = sObj.optString("ttsBaseUrl", ""),
+            sttEngine = sttEngine,
+            whisperModel = sObj.optString("whisperModel", "whisper-large-v3-turbo"),
             handsfree = sObj.optBoolean("handsfree", false),
             tutorModeDefault = sObj.optBoolean("tutorModeDefault", true),
             speechSpeed = sObj.optDouble("speechSpeed", 1.0).toFloat().coerceIn(0.6f, 1.5f),
