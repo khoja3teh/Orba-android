@@ -3,6 +3,8 @@ package com.orba.app.speech
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
@@ -20,8 +22,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 class SpeechEngine(private val context: Context) {
 
@@ -30,6 +37,10 @@ class SpeechEngine(private val context: Context) {
     private var ttsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var activeAudioTrack: AudioTrack? = null
+    private var audioPlayThread: Thread? = null
+    private val audioStopFlag = AtomicBoolean(false)
+
     private var mediaRecorder: MediaRecorder? = null
     private var recordingFile: File? = null
     private var isRecordingWhisper = false
@@ -94,7 +105,6 @@ class SpeechEngine(private val context: Context) {
             .sortedByDescending { it.quality }
         if (enUsVoices.isEmpty()) return
 
-        // Spread personas across available high-quality local voices so they sound distinct
         val chosen: Voice = when (persona) {
             PersonaId.DEFAULT -> enUsVoices.getOrElse(0) { enUsVoices.first() }
             PersonaId.CUTE -> enUsVoices.getOrElse(1) { enUsVoices.first() }
@@ -116,7 +126,7 @@ class SpeechEngine(private val context: Context) {
             return
         }
         stopListening()
-        stopMediaPlayerOnly()
+        stopAudioPlaybackOnly()
         onSpeechFinishedCallback = onDone
         selectBestLocalVoice(persona)
         tts?.setPitch(persona.pitch)
@@ -126,6 +136,88 @@ class SpeechEngine(private val context: Context) {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, id)
         }
         tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, params, id)
+    }
+
+    // ----------------- Smart Cloud Audio Playback (AudioTrack for WAV + MediaPlayer for MP3/etc) -----------------
+    private data class ParsedWav(
+        val audioFormat: Int,
+        val numChannels: Int,
+        val sampleRate: Int,
+        val bitsPerSample: Int,
+        val dataOffset: Int,
+        val dataLength: Int
+    )
+
+    private fun parseWavHeader(bytes: ByteArray): ParsedWav? {
+        if (bytes.size < 44) return null
+        val riff = String(bytes, 0, 4, Charsets.US_ASCII)
+        val wave = String(bytes, 8, 4, Charsets.US_ASCII)
+        if (riff != "RIFF" || wave != "WAVE") return null
+
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        var pos = 12
+        var audioFormat = 1
+        var numChannels = 1
+        var sampleRate = 24000
+        var bitsPerSample = 16
+        var fmtFound = false
+        var dataOffset = -1
+        var dataLength = 0
+
+        while (pos + 8 <= bytes.size) {
+            val chunkId = String(bytes, pos, 4, Charsets.US_ASCII)
+            val rawSize = buf.getInt(pos + 4).toLong() and 0xFFFFFFFFL
+            pos += 8
+
+            if (chunkId == "fmt " && pos + 16 <= bytes.size) {
+                audioFormat = buf.getShort(pos).toInt() and 0xFFFF
+                numChannels = buf.getShort(pos + 2).toInt() and 0xFFFF
+                sampleRate = buf.getInt(pos + 4)
+                bitsPerSample = buf.getShort(pos + 14).toInt() and 0xFFFF
+                // Handle WAVE_FORMAT_EXTENSIBLE (0xFFFE)
+                if (audioFormat == 0xFFFE && pos + 26 <= bytes.size) {
+                    audioFormat = buf.getShort(pos + 24).toInt() and 0xFFFF
+                }
+                fmtFound = true
+            } else if (chunkId == "data") {
+                dataOffset = pos
+                val remaining = bytes.size - pos
+                dataLength = if (rawSize == 0L || rawSize == 0xFFFFFFFFL || rawSize > remaining.toLong()) {
+                    remaining
+                } else {
+                    rawSize.toInt()
+                }
+                break
+            }
+
+            if (rawSize > Int.MAX_VALUE.toLong() || rawSize < 0L) break
+            val padded = rawSize.toInt() + (rawSize.toInt() and 1)
+            if (padded <= 0 || pos + padded > bytes.size) break
+            pos += padded
+        }
+
+        if (!fmtFound || dataOffset < 0 || dataLength <= 0) return null
+        return ParsedWav(
+            audioFormat = audioFormat,
+            numChannels = numChannels,
+            sampleRate = sampleRate,
+            bitsPerSample = bitsPerSample,
+            dataOffset = dataOffset,
+            dataLength = dataLength
+        )
+    }
+
+    private fun repairWavHeaderInPlace(file: File, bytes: ByteArray, wav: ParsedWav) {
+        try {
+            val fixed = bytes.copyOf()
+            val bb = ByteBuffer.wrap(fixed).order(ByteOrder.LITTLE_ENDIAN)
+            bb.putInt(4, (fixed.size - 8).coerceAtLeast(0))
+            if (wav.dataOffset >= 4) {
+                bb.putInt(wav.dataOffset - 4, wav.dataLength)
+            }
+            file.writeBytes(fixed)
+        } catch (_: Exception) {
+        }
     }
 
     fun playAudioFile(
@@ -138,48 +230,250 @@ class SpeechEngine(private val context: Context) {
             stopListening()
             stopSpeaking()
             try {
-                val mp = MediaPlayer().apply {
-                    setAudioAttributes(
+                val bytes = file.readBytes()
+                if (bytes.size < 44) {
+                    onError("Audio file too small (${bytes.size} bytes)")
+                    return@post
+                }
+
+                val parsedWav = parseWavHeader(bytes)
+                if (parsedWav != null && (parsedWav.audioFormat == 1 || parsedWav.audioFormat == 3)) {
+                    playWavWithAudioTrack(bytes, parsedWav, speed, onDone, onError)
+                } else {
+                    if (parsedWav != null) {
+                        repairWavHeaderInPlace(file, bytes, parsedWav)
+                    }
+                    playWithMediaPlayer(file, bytes, speed, onDone, onError)
+                }
+            } catch (e: Exception) {
+                _isSpeaking.value = false
+                onError(e.message ?: "Failed to read audio.")
+            }
+        }
+    }
+
+    private fun playWavWithAudioTrack(
+        bytes: ByteArray,
+        wav: ParsedWav,
+        speed: Float,
+        onDone: (() -> Unit)?,
+        onError: (String) -> Unit
+    ) {
+        audioStopFlag.set(false)
+
+        val channelMask = if (wav.numChannels <= 1) {
+            AudioFormat.CHANNEL_OUT_MONO
+        } else {
+            AudioFormat.CHANNEL_OUT_STEREO
+        }
+
+        // Convert 24-bit PCM to 16-bit PCM if needed; otherwise stream natively (16-bit PCM or 32-bit Float)
+        val encoding: Int
+        val pcmData: ByteArray
+        val bytesPerSampleOut: Int
+
+        when {
+            wav.audioFormat == 3 && wav.bitsPerSample == 32 -> {
+                encoding = AudioFormat.ENCODING_PCM_FLOAT
+                bytesPerSampleOut = 4
+                val alignedLen = wav.dataLength - (wav.dataLength % (4 * wav.numChannels))
+                pcmData = bytes.copyOfRange(wav.dataOffset, wav.dataOffset + alignedLen)
+            }
+            wav.audioFormat == 1 && wav.bitsPerSample == 16 -> {
+                encoding = AudioFormat.ENCODING_PCM_16BIT
+                bytesPerSampleOut = 2
+                val alignedLen = wav.dataLength - (wav.dataLength % (2 * wav.numChannels))
+                pcmData = bytes.copyOfRange(wav.dataOffset, wav.dataOffset + alignedLen)
+            }
+            wav.audioFormat == 1 && wav.bitsPerSample == 24 -> {
+                encoding = AudioFormat.ENCODING_PCM_16BIT
+                bytesPerSampleOut = 2
+                val sampleCount = wav.dataLength / 3
+                pcmData = ByteArray(sampleCount * 2)
+                var src = wav.dataOffset
+                var dst = 0
+                for (i in 0 until sampleCount) {
+                    // Take top 16 bits of 24-bit little-endian sample
+                    pcmData[dst] = bytes[src + 1]
+                    pcmData[dst + 1] = bytes[src + 2]
+                    src += 3
+                    dst += 2
+                }
+            }
+            wav.audioFormat == 1 && wav.bitsPerSample == 8 -> {
+                encoding = AudioFormat.ENCODING_PCM_8BIT
+                bytesPerSampleOut = 1
+                pcmData = bytes.copyOfRange(wav.dataOffset, wav.dataOffset + wav.dataLength)
+            }
+            else -> {
+                onError("Unsupported WAV PCM format (fmt=${wav.audioFormat}, bits=${wav.bitsPerSample})")
+                return
+            }
+        }
+
+        val frameSize = (bytesPerSampleOut * wav.numChannels).coerceAtLeast(1)
+        val totalFrames = pcmData.size / frameSize
+        val minBuf = AudioTrack.getMinBufferSize(wav.sampleRate, channelMask, encoding)
+        val bufferSize = maxOf(minBuf * 2, 16384)
+
+        val thread = Thread {
+            var track: AudioTrack? = null
+            try {
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
-                    setDataSource(file.absolutePath)
-                    setOnPreparedListener { player ->
-                        runCatching {
-                            val clampedSpeed = speed.coerceIn(0.6f, 1.5f)
-                            if (clampedSpeed != 1.0f) {
-                                player.playbackParams = player.playbackParams.setSpeed(clampedSpeed)
-                            }
-                        }
-                        _isSpeaking.value = true
-                        player.start()
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(encoding)
+                            .setSampleRate(wav.sampleRate)
+                            .setChannelMask(channelMask)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufferSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                activeAudioTrack = track
+
+                val clampedSpeed = speed.coerceIn(0.65f, 1.45f)
+                if (abs(clampedSpeed - 1.0f) > 0.02f) {
+                    runCatching {
+                        track.playbackParams = track.playbackParams.setSpeed(clampedSpeed)
                     }
-                    setOnCompletionListener { player ->
-                        _isSpeaking.value = false
-                        runCatching { player.release() }
-                        if (mediaPlayer === player) mediaPlayer = null
-                        onDone?.invoke()
-                    }
-                    setOnErrorListener { player, what, extra ->
-                        _isSpeaking.value = false
-                        runCatching { player.release() }
-                        if (mediaPlayer === player) mediaPlayer = null
-                        onError("Audio playback error ($what/$extra)")
-                        true
-                    }
-                    prepareAsync()
                 }
-                mediaPlayer = mp
-            } catch (e: Exception) {
+
+                _isSpeaking.value = true
+                track.play()
+
+                var offset = 0
+                val chunkSize = 4096
+                while (offset < pcmData.size && !audioStopFlag.get()) {
+                    val toWrite = minOf(chunkSize, pcmData.size - offset)
+                    val written = track.write(pcmData, offset, toWrite, AudioTrack.WRITE_BLOCKING)
+                    if (written <= 0) break
+                    offset += written
+                }
+
+                if (!audioStopFlag.get()) {
+                    // Let remaining buffered samples finish cleanly before releasing
+                    val estimatedMs = ((totalFrames.toLong() * 1000L) / wav.sampleRate.coerceAtLeast(8000)).coerceAtLeast(200L)
+                    val deadline = System.currentTimeMillis() + (estimatedMs / clampedSpeed).toLong() + 1800L
+                    var lastHead = -1
+                    var stagnantTicks = 0
+                    while (!audioStopFlag.get() && System.currentTimeMillis() < deadline) {
+                        val head = runCatching { track.playbackHeadPosition }.getOrDefault(totalFrames)
+                        if (head >= totalFrames - 128) break
+                        if (head == lastHead) {
+                            stagnantTicks++
+                            if (stagnantTicks >= 10) break
+                        } else {
+                            lastHead = head
+                            stagnantTicks = 0
+                        }
+                        try {
+                            Thread.sleep(35L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                    try {
+                        Thread.sleep(60L)
+                    } catch (_: InterruptedException) {
+                    }
+                }
+
+                val wasStopped = audioStopFlag.get()
+                runCatching {
+                    track.pause()
+                    track.flush()
+                    track.stop()
+                    track.release()
+                }
+                if (activeAudioTrack === track) activeAudioTrack = null
                 _isSpeaking.value = false
-                onError(e.message ?: "Failed to play neural audio.")
+
+                if (!wasStopped && onDone != null) {
+                    mainHandler.post { onDone() }
+                }
+            } catch (e: Exception) {
+                runCatching { track?.release() }
+                if (activeAudioTrack === track) activeAudioTrack = null
+                _isSpeaking.value = false
+                if (!audioStopFlag.get()) {
+                    mainHandler.post { onError("AudioTrack error: ${e.message}") }
+                }
             }
+        }
+        audioPlayThread = thread
+        thread.start()
+    }
+
+    private fun playWithMediaPlayer(
+        file: File,
+        bytes: ByteArray,
+        speed: Float,
+        onDone: (() -> Unit)?,
+        onError: (String) -> Unit
+    ) {
+        try {
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                FileInputStream(file).use { fis ->
+                    setDataSource(fis.fd)
+                }
+                setOnPreparedListener { player ->
+                    runCatching {
+                        val clampedSpeed = speed.coerceIn(0.6f, 1.5f)
+                        if (abs(clampedSpeed - 1.0f) > 0.02f) {
+                            player.playbackParams = player.playbackParams.setSpeed(clampedSpeed)
+                        }
+                    }
+                    _isSpeaking.value = true
+                    player.start()
+                }
+                setOnCompletionListener { player ->
+                    _isSpeaking.value = false
+                    runCatching { player.release() }
+                    if (mediaPlayer === player) mediaPlayer = null
+                    onDone?.invoke()
+                }
+                setOnErrorListener { player, what, extra ->
+                    _isSpeaking.value = false
+                    runCatching { player.release() }
+                    if (mediaPlayer === player) mediaPlayer = null
+                    val headHex = bytes.take(8).joinToString("") { String.format(Locale.US, "%02X", it) }
+                    onError("MediaPlayer error ($what/$extra, hdr=$headHex, sz=${bytes.size})")
+                    true
+                }
+                prepareAsync()
+            }
+            mediaPlayer = mp
+        } catch (e: Exception) {
+            _isSpeaking.value = false
+            onError(e.message ?: "Failed to play neural audio.")
         }
     }
 
-    private fun stopMediaPlayerOnly() {
+    private fun stopAudioPlaybackOnly() {
+        audioStopFlag.set(true)
+        runCatching {
+            activeAudioTrack?.let { tr ->
+                tr.pause()
+                tr.flush()
+                tr.stop()
+            }
+        }
+        runCatching { audioPlayThread?.interrupt() }
+        audioPlayThread = null
         runCatching {
             mediaPlayer?.let { mp ->
                 if (mp.isPlaying) mp.stop()
@@ -192,7 +486,7 @@ class SpeechEngine(private val context: Context) {
     fun stopSpeaking() {
         onSpeechFinishedCallback = null
         runCatching { tts?.stop() }
-        stopMediaPlayerOnly()
+        stopAudioPlaybackOnly()
         _isSpeaking.value = false
     }
 
