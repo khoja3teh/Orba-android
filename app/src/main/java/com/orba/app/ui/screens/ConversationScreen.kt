@@ -63,25 +63,25 @@ fun ConversationScreen(
         OrbState.LISTENING -> {
             if (settings.sttEngine == SttEngine.GROQ_WHISPER) {
                 if (settings.handsfree) {
-                    if (vadHearingSpeech) "Hearing you... (auto-sends when you pause)" else "Listening... Just speak!"
+                    if (vadHearingSpeech) "Hearing you..." else "Listening... Just speak!"
                 } else {
-                    "Recording (Whisper)... Tap Stop to send"
+                    "Recording... Tap Stop to send"
                 }
             } else if (partialTranscript.isNotBlank()) {
-                "\"$partialTranscript\""
+                "Hearing you..."
             } else if (settings.handsfree) {
                 "Listening... Just speak!"
             } else {
                 "Listening..."
             }
         }
-        OrbState.THINKING -> "Thinking..."
+        OrbState.THINKING -> conversation.thinkingStage ?: "Thinking..."
         OrbState.SPEAKING -> "Speaking... (Tap Orb to interrupt)"
         OrbState.IDLE -> {
             if (settings.handsfree && conversation.handsfreePaused) {
                 "Handsfree paused — Tap Orb or Mic to resume"
             } else if (settings.handsfree) {
-                "Handsfree ready — Tap Orb to talk now"
+                "Handsfree ready — Tap Orb to talk"
             } else {
                 "Tap mic or Orb to speak"
             }
@@ -164,7 +164,7 @@ fun ConversationScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp),
+                    .padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
@@ -172,13 +172,13 @@ fun ConversationScreen(
                     persona = settings.persona,
                     orbState = orbState,
                     audioLevel = audioLevel,
-                    size = 220.dp,
+                    size = 195.dp,
                     onClick = {
                         if (orbState == OrbState.LISTENING) onStopOrPauseListening() else onRequestMicAndListen()
                     }
                 )
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
 
                 Surface(
                     shape = RoundedCornerShape(50),
@@ -190,13 +190,77 @@ fun ConversationScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = if (orbState == OrbState.LISTENING) AccentCoral else PrimaryDark,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
                     )
                 }
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(16.dp))
 
-                // Latest Spoken Subtitle Card (tap any word to save!)
+                // User's Spoken Text Card (Live partial OR last spoken sentence!)
+                val userDisplay = when {
+                    orbState == OrbState.LISTENING && partialTranscript.isNotBlank() -> partialTranscript
+                    lastUserMsg != null -> lastUserMsg.text
+                    else -> null
+                }
+
+                if (!userDisplay.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = PrimaryDark,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Text(
+                                text = "YOU SAID",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White.copy(alpha = 0.6f),
+                                letterSpacing = 0.8.sp
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = userDisplay,
+                                fontSize = 15.sp,
+                                color = Color.White,
+                                lineHeight = 21.sp
+                            )
+                        }
+                    }
+
+                    // Tutor Coaching Tip attached right below what the user said
+                    if (lastUserMsg != null && !lastUserMsg.tutorFeedback.isNullOrBlank() &&
+                        !(orbState == OrbState.LISTENING && partialTranscript.isNotBlank())
+                    ) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFE8F5E9),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    Icons.Rounded.TipsAndUpdates,
+                                    contentDescription = null,
+                                    tint = Color(0xFF2E7D32),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = lastUserMsg.tutorFeedback,
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF1B5E20),
+                                    lineHeight = 17.sp
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                // Orba's Spoken Subtitle Card (revealed in sync with voice playback!)
                 if (lastAiMsg != null) {
                     val cleanSub = remember(lastAiMsg.text) {
                         lastAiMsg.text.replace(Regex("\\[[^\\]]+\\]"), "").replace(Regex("\\s+"), " ").trim()
@@ -208,20 +272,28 @@ fun ConversationScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(18.dp),
+                            modifier = Modifier.padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
+                            Text(
+                                text = settings.persona.displayName.uppercase(),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextMuted,
+                                letterSpacing = 0.8.sp
+                            )
+                            Spacer(Modifier.height(6.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 cleanSub.split(" ").filter { it.isNotBlank() }.forEach { token ->
                                     Text(
                                         text = token,
-                                        fontSize = 17.sp,
+                                        fontSize = 16.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = PrimaryDark,
-                                        lineHeight = 25.sp,
+                                        lineHeight = 24.sp,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
                                             .clickable { onTapWordToSave(token, lastAiMsg.text) }
@@ -229,9 +301,9 @@ fun ConversationScreen(
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(10.dp))
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
@@ -240,9 +312,9 @@ fun ConversationScreen(
                                         .clip(RoundedCornerShape(50))
                                         .background(SoftGrayCard)
                                         .clickable { onReplay(lastAiMsg.text, false) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
                                 ) {
-                                    Icon(Icons.Rounded.VolumeUp, contentDescription = "Replay", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.VolumeUp, contentDescription = "Replay", modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Replay", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 }
@@ -252,42 +324,13 @@ fun ConversationScreen(
                                         .clip(RoundedCornerShape(50))
                                         .background(SoftGrayCard)
                                         .clickable { onReplay(lastAiMsg.text, true) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
                                 ) {
-                                    Icon(Icons.Rounded.SlowMotionVideo, contentDescription = "Slow", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.SlowMotionVideo, contentDescription = "Slow", modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("0.7x", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
-                        }
-                    }
-                }
-
-                // Latest Tutor Tip right below (compact)
-                if (lastUserMsg != null && !lastUserMsg.tutorFeedback.isNullOrBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFFE8F5E9),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Icon(
-                                Icons.Rounded.TipsAndUpdates,
-                                contentDescription = null,
-                                tint = Color(0xFF2E7D32),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = lastUserMsg.tutorFeedback,
-                                fontSize = 12.sp,
-                                color = Color(0xFF1B5E20),
-                                lineHeight = 17.sp
-                            )
                         }
                     }
                 }
@@ -311,7 +354,7 @@ fun ConversationScreen(
                         }
                     )
                     Text(
-                        text = statusLabel,
+                        text = if (orbState == OrbState.LISTENING && partialTranscript.isNotBlank()) "\"$partialTranscript\"" else statusLabel,
                         fontSize = 12.sp,
                         color = if (orbState == OrbState.LISTENING) AccentCoral else TextMuted,
                         textAlign = TextAlign.Center,

@@ -3,6 +3,7 @@ package com.orba.app.network
 import com.orba.app.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -21,9 +22,10 @@ data class AiReplyResult(
 
 class AiClient {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(50, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -162,7 +164,7 @@ class AiClient {
         val format = if (isOrpheus) "wav" else "mp3"
 
         val cleanInput = if (isOrpheus) {
-            text.replace("*", "").trim().take(240)
+            text.replace("*", "").trim().take(220)
         } else {
             text.replace(Regex("\\[[^\\]]+\\]"), "").replace("*", "").trim().take(500)
         }
@@ -222,6 +224,7 @@ class AiClient {
             )
             .addFormDataPart("model", settings.whisperModel.trim().ifEmpty { "whisper-large-v3-turbo" })
             .addFormDataPart("language", "en")
+            .addFormDataPart("temperature", "0")
             .addFormDataPart("response_format", "json")
             .build()
 
@@ -264,15 +267,15 @@ class AiClient {
             sb.appendLine("Scenario context: $scenarioContext")
         }
         sb.appendLine("IMPORTANT RULES:")
-        sb.appendLine("- Never use markdown asterisks, bullet lists, or emojis in the spoken reply.")
-        sb.appendLine("- Keep replies conversational, natural, and short (1 to 2 sentences, under 190 characters) so voice synthesis is fast and lively.")
+        sb.appendLine("- Respond immediately without overthinking. Never use markdown, bullet lists, or emojis.")
+        sb.appendLine("- Keep spoken replies super crisp and natural: 1 to 2 short sentences (under 155 characters) for instant voice playback.")
         if (settings.ttsEngine == TtsEngine.GROQ_ORPHEUS) {
-            sb.appendLine("- Because your reply is voiced by Orpheus neural TTS, you may sparingly add at most ONE natural vocal cue like [chuckle], [laugh], or [sigh] when it fits your persona.")
+            sb.appendLine("- Optionally include at most ONE short vocal tag like [chuckle] or [laugh] when it truly fits your persona.")
         }
         if (isTutorMode) {
-            sb.appendLine("- Format your output EXACTLY in two sections:")
+            sb.appendLine("- Format output in exactly two lines:")
             sb.appendLine("REPLY: <your in-character spoken reply>")
-            sb.appendLine("TIP: <if the user's last English message had a grammar/wording mistake or could sound more natural, write 1 short friendly tip + better phrasing. If it was already natural, write 'Great phrasing!'>")
+            sb.appendLine("TIP: <1 short grammar/phrasing tip if needed, or 'Great phrasing!'>")
         }
         return sb.toString()
     }
@@ -302,16 +305,43 @@ class AiClient {
         systemPrompt: String,
         history: List<ChatMessage>
     ): String {
+        val model = settings.effectiveModel()
+        val tryNoThink = model.contains("2.5", ignoreCase = true)
+        return try {
+            executeGeminiRequest(settings, systemPrompt, history, disableThinking = tryNoThink)
+        } catch (e: HttpStatusException) {
+            if (e.code == 400 && tryNoThink) {
+                executeGeminiRequest(settings, systemPrompt, history, disableThinking = false)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun executeGeminiRequest(
+        settings: AppSettings,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        disableThinking: Boolean
+    ): String {
         val base = settings.effectiveBaseUrl()
         val model = settings.effectiveModel()
         val url = "$base/v1beta/models/$model:generateContent?key=${settings.apiKey.trim()}"
 
         val contents = JSONArray()
-        history.takeLast(14).forEach { msg ->
+        history.takeLast(10).forEach { msg ->
             contents.put(JSONObject().apply {
                 put("role", if (msg.isUser) "user" else "model")
                 put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
             })
+        }
+
+        val genConfig = JSONObject().apply {
+            put("temperature", 0.75)
+            put("maxOutputTokens", 450)
+            if (disableThinking) {
+                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            }
         }
 
         val bodyJson = JSONObject().apply {
@@ -319,10 +349,7 @@ class AiClient {
                 put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
             })
             put("contents", contents)
-            put("generationConfig", JSONObject().apply {
-                put("temperature", 0.8)
-                put("maxOutputTokens", 1024)
-            })
+            put("generationConfig", genConfig)
         }
 
         val req = Request.Builder()
@@ -334,7 +361,7 @@ class AiClient {
             val respBody = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 val msg = extractErrorMessage(respBody)
-                throw IllegalStateException("HTTP ${resp.code}: $msg")
+                throw HttpStatusException(resp.code, "HTTP ${resp.code}: $msg")
             }
             val json = JSONObject(respBody)
             val candidates = json.optJSONArray("candidates")
@@ -355,6 +382,31 @@ class AiClient {
         systemPrompt: String,
         history: List<ChatMessage>
     ): String {
+        val model = settings.effectiveModel().lowercase()
+        val fastEffort = when {
+            model.contains("qwen") -> "none"
+            model.contains("gpt-oss") || model.contains("o1") || model.contains("o3") -> "low"
+            else -> null
+        }
+
+        return try {
+            executeOpenAiRequest(settings, systemPrompt, history, reasoningEffort = fastEffort)
+        } catch (e: HttpStatusException) {
+            // Safe fallback if a model/provider rejects reasoning_effort parameter
+            if (e.code == 400 && fastEffort != null) {
+                executeOpenAiRequest(settings, systemPrompt, history, reasoningEffort = null)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun executeOpenAiRequest(
+        settings: AppSettings,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        reasoningEffort: String?
+    ): String {
         val base = settings.effectiveBaseUrl()
         val url = if (base.endsWith("/v1")) "$base/chat/completions" else "$base/v1/chat/completions"
 
@@ -363,7 +415,7 @@ class AiClient {
             put("role", "system")
             put("content", systemPrompt)
         })
-        history.takeLast(14).forEach { msg ->
+        history.takeLast(10).forEach { msg ->
             messages.put(JSONObject().apply {
                 put("role", if (msg.isUser) "user" else "assistant")
                 put("content", msg.text)
@@ -373,8 +425,11 @@ class AiClient {
         val bodyJson = JSONObject().apply {
             put("model", settings.effectiveModel())
             put("messages", messages)
-            put("temperature", 0.8)
-            put("max_tokens", 1024)
+            put("temperature", 0.75)
+            put("max_tokens", if (reasoningEffort != null) 420 else 760)
+            if (reasoningEffort != null) {
+                put("reasoning_effort", reasoningEffort)
+            }
         }
 
         val reqBuilder = Request.Builder()
@@ -391,7 +446,7 @@ class AiClient {
             val respBody = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 val msg = extractErrorMessage(respBody)
-                throw IllegalStateException("HTTP ${resp.code}: $msg")
+                throw HttpStatusException(resp.code, "HTTP ${resp.code}: $msg")
             }
             val json = JSONObject(respBody)
             val text = json.optJSONArray("choices")
@@ -404,6 +459,8 @@ class AiClient {
             return text
         }
     }
+
+    private class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
 
     private fun extractErrorMessage(raw: String): String {
         return try {
