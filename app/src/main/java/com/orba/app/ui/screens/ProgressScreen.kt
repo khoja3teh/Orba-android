@@ -29,8 +29,9 @@ import java.util.Locale
 @Composable
 fun ProgressScreen(
     appData: AppData,
-    onOpenSettings: () -> Unit
+    onOpenProfile: () -> Unit
 ) {
+    val c = LocalOrbaColors.current
     val totalWords = appData.sessions.sumOf { it.wordsSpoken }
     val totalSessions = appData.sessions.size
     val totalMinutes = (appData.sessions.sumOf { it.durationSeconds } / 60L)
@@ -41,22 +42,21 @@ fun ProgressScreen(
             .fillMaxSize()
             .padding(horizontal = 20.dp, vertical = 14.dp)
     ) {
-        // Top-right Settings Gear (exact Aloa Screenshot 12 layout)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = CircleShape,
-                color = SurfaceCard,
-                shadowElevation = 2.dp,
+            Text("Progress", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = c.ink)
+            Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clickable { onOpenSettings() }
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(c.card)
+                    .clickable { onOpenProfile() },
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Settings")
-                }
+                Icon(Icons.Rounded.Settings, contentDescription = "Profile & Settings", tint = c.ink, modifier = Modifier.size(20.dp))
             }
         }
 
@@ -66,7 +66,7 @@ fun ProgressScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(
                     Brush.linearGradient(
                         colors = listOf(PurpleCardStart, PurpleCardEnd)
@@ -110,15 +110,15 @@ fun ProgressScreen(
             }
         }
 
-        Spacer(Modifier.height(26.dp))
-        Text("Recently practiced", fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(24.dp))
+        Text("Recently practiced", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = c.ink)
         Spacer(Modifier.height(10.dp))
 
         if (appData.sessions.isEmpty()) {
             Text(
                 "Start a conversation to see your sessions here.",
                 fontSize = 15.sp,
-                color = TextMuted
+                color = c.mute
             )
         } else {
             val dateFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
@@ -127,33 +127,29 @@ fun ProgressScreen(
                 contentPadding = PaddingValues(bottom = 110.dp)
             ) {
                 items(appData.sessions, key = { it.id }) { session ->
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = SurfaceCard,
-                        shadowElevation = 1.dp,
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(c.card)
                             .clickable { inspectedSession = session }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(session.persona.primaryColorHex))
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(session.persona.primaryColorHex))
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(session.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = c.ink)
+                            Text(
+                                "${session.wordsSpoken} words · ${session.durationSeconds / 60}m ${session.durationSeconds % 60}s · ${dateFormat.format(Date(session.timestamp))}",
+                                fontSize = 12.sp,
+                                color = c.mute
                             )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(session.title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text(
-                                    "${session.wordsSpoken} words • ${session.durationSeconds / 60}m ${session.durationSeconds % 60}s • ${dateFormat.format(Date(session.timestamp))}",
-                                    fontSize = 12.sp,
-                                    color = TextMuted
-                                )
-                            }
                         }
                     }
                 }
@@ -177,7 +173,7 @@ fun ProgressScreen(
                                 text = if (m.isUser) "You:" else "${sess.persona.displayName}:",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (m.isUser) AccentCoral else TextMuted
+                                color = if (m.isUser) c.accent else c.mute
                             )
                             Text(m.text, fontSize = 14.sp)
                         }

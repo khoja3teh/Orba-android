@@ -66,6 +66,11 @@ class LocalRepository(context: Context) {
             put("tutorModeDefault", s.tutorModeDefault)
             put("speechSpeed", s.speechSpeed.toDouble())
             put("userLevel", s.userLevel)
+            put("userName", s.userName)
+            put("userSubtitle", s.userSubtitle)
+            put("avatarColorHex", s.avatarColorHex)
+            put("appearance", s.appearance.name)
+            put("hapticsEnabled", s.hapticsEnabled)
         }
         root.put("settings", settingsObj)
 
@@ -159,7 +164,12 @@ class LocalRepository(context: Context) {
             handsfree = sObj.optBoolean("handsfree", false),
             tutorModeDefault = sObj.optBoolean("tutorModeDefault", true),
             speechSpeed = sObj.optDouble("speechSpeed", 1.0).toFloat().coerceIn(0.6f, 1.5f),
-            userLevel = sObj.optString("userLevel", "Intermediate (B1)")
+            userLevel = sObj.optString("userLevel", "Intermediate (B1)"),
+            userName = sObj.optString("userName", "Orba Learner"),
+            userSubtitle = sObj.optString("userSubtitle", "Daily English Practice"),
+            avatarColorHex = sObj.optLong("avatarColorHex", 0xFF2F5BFF),
+            appearance = runCatching { AppAppearance.valueOf(sObj.optString("appearance", AppAppearance.SYSTEM.name)) }.getOrDefault(AppAppearance.SYSTEM),
+            hapticsEnabled = sObj.optBoolean("hapticsEnabled", true)
         )
 
         val decks = mutableListOf<VocabDeck>()

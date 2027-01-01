@@ -33,6 +33,7 @@ fun VocabScreen(
     onDeleteWord: (wordId: String) -> Unit,
     onSpeakWord: (String) -> Unit
 ) {
+    val c = LocalOrbaColors.current
     var filterNeedsPractice by remember { mutableStateOf(false) }
     var selectedDeck by remember { mutableStateOf<VocabDeck?>(null) }
     var showNewDeckDialog by remember { mutableStateOf(false) }
@@ -42,6 +43,7 @@ fun VocabScreen(
     if (flashcardModeWords != null) {
         FlashcardStudyView(
             words = flashcardModeWords!!,
+            c = c,
             onSpeak = onSpeakWord,
             onMarkKnown = { onTogglePractice(it, false) },
             onMarkPractice = { onTogglePractice(it, true) },
@@ -63,11 +65,11 @@ fun VocabScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { selectedDeck = null }) {
-                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = c.ink)
                 }
-                Text(deck.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(deck.title, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = c.ink, modifier = Modifier.weight(1f))
                 IconButton(onClick = { showAddWordDialog = true }) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Add Word")
+                    Icon(Icons.Rounded.Add, contentDescription = "Add Word", tint = c.ink)
                 }
             }
 
@@ -75,26 +77,26 @@ fun VocabScreen(
                 Button(
                     onClick = { flashcardModeWords = deckWords },
                     shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentCoral),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.accent),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 8.dp)
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White)
                     Spacer(Modifier.width(6.dp))
-                    Text("Review ${deckWords.size} Flashcards", fontWeight = FontWeight.Bold)
+                    Text("Review ${deckWords.size} Flashcards", fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
             }
 
             if (deckWords.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("No words here yet.", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text("No words here yet.", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
                         Spacer(Modifier.height(6.dp))
                         Text(
                             "Tap any word during a conversation or tap + above.",
                             fontSize = 13.sp,
-                            color = TextMuted,
+                            color = c.mute,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -105,40 +107,36 @@ fun VocabScreen(
                     contentPadding = PaddingValues(bottom = 100.dp, top = 8.dp)
                 ) {
                     items(deckWords, key = { it.id }) { item ->
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = SurfaceCard,
-                            shadowElevation = 1.dp
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(c.card)
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(item.word, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                        Spacer(Modifier.width(8.dp))
-                                        IconButton(
-                                            onClick = { onSpeakWord(item.word) },
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.VolumeUp, contentDescription = "Listen", modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                    if (item.meaning.isNotBlank()) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(item.meaning, fontSize = 13.sp, color = PrimaryDark)
-                                    }
-                                    if (item.example.isNotBlank()) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text("\"${item.example}\"", fontSize = 12.sp, color = TextMuted)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(item.word, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.ink)
+                                    Spacer(Modifier.width(8.dp))
+                                    IconButton(
+                                        onClick = { onSpeakWord(item.word) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.VolumeUp, contentDescription = "Listen", tint = c.ink, modifier = Modifier.size(18.dp))
                                     }
                                 }
-                                IconButton(onClick = { onDeleteWord(item.id) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = TextMuted)
+                                if (item.meaning.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(item.meaning, fontSize = 13.sp, color = c.text)
                                 }
+                                if (item.example.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text("\"${item.example}\"", fontSize = 12.sp, color = c.mute)
+                                }
+                            }
+                            IconButton(onClick = { onDeleteWord(item.id) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = c.mute)
                             }
                         }
                     }
@@ -146,21 +144,19 @@ fun VocabScreen(
             }
         }
     } else {
-        // Main "Your decks" View (Aloa Screenshot 11)
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 20.dp, vertical = 16.dp)
         ) {
-            Text("Your decks", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text("Your decks", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = c.ink)
             Spacer(Modifier.height(14.dp))
 
-            // Filter Pills: All | Needs practice
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterPill(label = "All", selected = !filterNeedsPractice) {
+                FilterPill(label = "All", selected = !filterNeedsPractice, c = c) {
                     filterNeedsPractice = false
                 }
-                FilterPill(label = "Needs practice", selected = filterNeedsPractice) {
+                FilterPill(label = "Needs practice", selected = filterNeedsPractice, c = c) {
                     filterNeedsPractice = true
                 }
             }
@@ -177,86 +173,76 @@ fun VocabScreen(
                     val mastered = allDeckWords.count { !it.needsPractice }
                     val progress = if (allDeckWords.isEmpty()) 0f else mastered.toFloat() / allDeckWords.size
 
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = Color(deck.colorHex),
-                        shadowElevation = 2.dp,
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(155.dp)
+                            .height(152.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color(deck.colorHex))
                             .clickable { selectedDeck = deck }
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(deck.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = PrimaryDark)
-                            Column {
-                                Text(
-                                    text = if (allDeckWords.isEmpty()) {
-                                        "No vocab yet. Add your first word!"
-                                    } else {
-                                        "$filteredCount words • $mastered mastered"
-                                    },
-                                    fontSize = 13.sp,
-                                    color = PrimaryDark.copy(alpha = 0.72f)
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                LinearProgressIndicator(
-                                    progress = { progress },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(50)),
-                                    color = PrimaryDark,
-                                    trackColor = PrimaryDark.copy(alpha = 0.14f)
-                                )
-                            }
+                        Text(deck.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFF141414))
+                        Column {
+                            Text(
+                                text = if (allDeckWords.isEmpty()) {
+                                    "No vocab yet. Add your first word!"
+                                } else {
+                                    "$filteredCount words · $mastered mastered"
+                                },
+                                fontSize = 13.sp,
+                                color = Color(0xFF141414).copy(alpha = 0.72f)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = Color(0xFF141414),
+                                trackColor = Color(0xFF141414).copy(alpha = 0.14f)
+                            )
                         }
                     }
                 }
 
-                // Create new deck card
                 item {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = SurfaceCard,
-                        shadowElevation = 1.dp,
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(c.card)
                             .clickable { showNewDeckDialog = true }
+                            .padding(18.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(18.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(GoldDeckColor.copy(alpha = 0.65f)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(GoldDeckColor.copy(alpha = 0.65f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = PrimaryDark)
-                            }
-                            Spacer(Modifier.width(14.dp))
-                            Text(
-                                "Create new deck",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(PrimaryDark),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White)
-                            }
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFF141414))
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            "Create new deck",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.ink,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(c.ink),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = c.bg)
                         }
                     }
                 }
@@ -273,7 +259,7 @@ fun VocabScreen(
                 OutlinedTextField(
                     value = deckTitle,
                     onValueChange = { deckTitle = it },
-                    label = { Text("Deck name (e.g. Work HVAC / Travel)") },
+                    label = { Text("Deck name (e.g. Work / Travel)") },
                     singleLine = true
                 )
             },
@@ -321,19 +307,19 @@ fun VocabScreen(
 }
 
 @Composable
-private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = if (selected) PrimaryDark else SurfaceCard,
-        shadowElevation = if (selected) 0.dp else 1.dp,
-        modifier = Modifier.clickable { onClick() }
+private fun FilterPill(label: String, selected: Boolean, c: OrbaPalette, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) c.ink else c.card)
+            .clickable { onClick() }
+            .padding(horizontal = 18.dp, vertical = 10.dp)
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else PrimaryDark,
+            color = if (selected) c.bg else c.ink,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+            fontSize = 14.sp
         )
     }
 }
@@ -341,6 +327,7 @@ private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun FlashcardStudyView(
     words: List<VocabWord>,
+    c: OrbaPalette,
     onSpeak: (String) -> Unit,
     onMarkKnown: (String) -> Unit,
     onMarkPractice: (String) -> Unit,
@@ -359,14 +346,14 @@ private fun FlashcardStudyView(
         ) {
             Text("🎉", fontSize = 54.sp)
             Spacer(Modifier.height(12.dp))
-            Text("Deck review complete!", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("Deck review complete!", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = c.ink)
             Spacer(Modifier.height(20.dp))
             Button(
                 onClick = onClose,
                 shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryDark)
+                colors = ButtonDefaults.buttonColors(containerColor = c.ink)
             ) {
-                Text("Back to Decks")
+                Text("Back to Decks", color = c.bg)
             }
         }
         return
@@ -385,63 +372,58 @@ private fun FlashcardStudyView(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Close") }
-            Text("${index + 1} / ${words.size}", fontWeight = FontWeight.Bold)
+            IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = c.ink) }
+            Text("${index + 1} / ${words.size}", fontWeight = FontWeight.Bold, color = c.ink)
             IconButton(onClick = { onSpeak(current.word) }) {
-                Icon(Icons.Rounded.VolumeUp, contentDescription = "Speak")
+                Icon(Icons.Rounded.VolumeUp, contentDescription = "Speak", tint = c.ink)
             }
         }
 
         Spacer(Modifier.height(24.dp))
 
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = SurfaceCard,
-            shadowElevation = 4.dp,
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .clip(RoundedCornerShape(26.dp))
+                .background(c.card)
                 .clickable { flipped = !flipped }
+                .padding(28.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(28.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
+            Text(
+                text = if (!flipped) "TAP TO FLIP" else "MEANING",
+                fontSize = 12.sp,
+                color = c.mute,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(18.dp))
+            Text(
+                text = current.word,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                color = c.ink,
+                textAlign = TextAlign.Center
+            )
+            if (flipped) {
+                Spacer(Modifier.height(20.dp))
+                HorizontalDivider(color = c.line)
+                Spacer(Modifier.height(20.dp))
                 Text(
-                    text = if (!flipped) "TAP TO FLIP" else "MEANING",
-                    fontSize = 12.sp,
-                    color = TextMuted,
-                    fontWeight = FontWeight.Bold
+                    text = current.meaning.ifBlank { "No meaning added yet" },
+                    fontSize = 17.sp,
+                    textAlign = TextAlign.Center,
+                    color = c.text
                 )
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    text = current.word,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-                if (flipped) {
-                    Spacer(Modifier.height(20.dp))
-                    HorizontalDivider()
-                    Spacer(Modifier.height(20.dp))
+                if (current.example.isNotBlank()) {
+                    Spacer(Modifier.height(12.dp))
                     Text(
-                        text = current.meaning.ifBlank { "No meaning added yet" },
-                        fontSize = 17.sp,
-                        textAlign = TextAlign.Center,
-                        color = PrimaryDark
+                        text = "\"${current.example}\"",
+                        fontSize = 14.sp,
+                        color = c.mute,
+                        textAlign = TextAlign.Center
                     )
-                    if (current.example.isNotBlank()) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "\"${current.example}\"",
-                            fontSize = 14.sp,
-                            color = TextMuted,
-                            textAlign = TextAlign.Center
-                        )
-                    }
                 }
             }
         }
@@ -477,7 +459,7 @@ private fun FlashcardStudyView(
                     .weight(1f)
                     .height(52.dp)
             ) {
-                Text("Got It!", fontWeight = FontWeight.Bold)
+                Text("Got It!", fontWeight = FontWeight.Bold, color = Color.White)
             }
         }
         Spacer(Modifier.height(80.dp))

@@ -1,6 +1,7 @@
 package com.orba.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
@@ -9,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,12 +22,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.orba.app.model.AppTab
 import com.orba.app.ui.components.DictationColors
@@ -37,21 +42,30 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            OrbaTheme {
-                OrbaAppRoot()
-            }
+            OrbaAppContainer()
         }
     }
 }
 
 @Composable
-fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
+fun OrbaAppContainer(vm: OrbaViewModel = viewModel()) {
+    val appData by vm.appData.collectAsState()
+    OrbaTheme(appearance = appData.settings.appearance) {
+        OrbaAppRoot(vm = vm)
+    }
+}
+
+@Composable
+fun OrbaAppRoot(vm: OrbaViewModel) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val c = LocalOrbaColors.current
+
     val appData by vm.appData.collectAsState()
     val currentTab by vm.currentTab.collectAsState()
     val activeConversation by vm.activeConversation.collectAsState()
     val showCourses by vm.showCoursesScreen.collectAsState()
-    val showSettings by vm.showSettingsSheet.collectAsState()
+    val showProfileHub by vm.showSettingsSheet.collectAsState()
     val orbState by vm.orbState.collectAsState()
     val audioLevel by vm.speechEngine.audioLevel.collectAsState()
     val audioPitch by vm.speechEngine.audioPitch.collectAsState()
@@ -62,6 +76,22 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
     val ttsTestState by vm.ttsTestState.collectAsState()
     val availableModels by vm.availableModels.collectAsState()
     val isLoadingModels by vm.isLoadingModels.collectAsState()
+
+    // Keep system bars cleanly synced with Light / Dark theme outside ConversationScreen
+    SideEffect {
+        if (activeConversation == null) {
+            val window = (context as? Activity)?.window
+            if (window != null) {
+                val barColor = c.bg.toArgb()
+                window.statusBarColor = barColor
+                window.navigationBarColor = barColor
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !c.isDark
+                    isAppearanceLightNavigationBars = !c.isDark
+                }
+            }
+        }
+    }
 
     LaunchedEffect(toastMsg) {
         if (!toastMsg.isNullOrBlank()) {
@@ -126,7 +156,6 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
     }
 
     if (activeConversation != null) {
-        // Full-bleed edge-to-edge #1d2733 slate navy screen so EdgeLight wraps the physical edges!
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = DictationColors.Background
@@ -163,9 +192,28 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
         modifier = Modifier
             .fillMaxSize()
             .systemBarsPadding(),
-        color = WarmBackground
+        color = c.bg
     ) {
         when {
+            showProfileHub -> {
+                ProfileHubScreen(
+                    appData = appData,
+                    connectionTestState = connectionTestState,
+                    ttsTestState = ttsTestState,
+                    availableModels = availableModels,
+                    isLoadingModels = isLoadingModels,
+                    onClose = { vm.openSettings(false) },
+                    onPreviewPersona = { vm.previewPersona(it) },
+                    onUpdateSettings = { vm.updateSettings(it) },
+                    onTestConnection = { vm.testApiConnection() },
+                    onTestVoice = { vm.testVoiceEngine() },
+                    onFetchModels = { vm.fetchModels() },
+                    onExportBackup = { exportLauncher.launch("orba_backup.json") },
+                    onImportBackup = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                    onResetLocalData = { vm.resetLocalData() }
+                )
+            }
+
             showCourses -> {
                 CoursesScreen(
                     completedLessonIds = appData.completedLessonIds,
@@ -183,7 +231,7 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
                             onTapOrb = { vm.startFreeTalk() },
                             onSelectPersona = { vm.previewPersona(it) },
                             onOpenCourses = { vm.openCourses(true) },
-                            onOpenSettings = { vm.openSettings(true) }
+                            onOpenProfile = { vm.openSettings(true) }
                         )
                         AppTab.SPEAK -> SpeakScreen(
                             onStartScenario = { scenario, tutor -> vm.startScenario(scenario, tutor) },
@@ -199,10 +247,11 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
                         )
                         AppTab.PROGRESS -> ProgressScreen(
                             appData = appData,
-                            onOpenSettings = { vm.openSettings(true) }
+                            onOpenProfile = { vm.openSettings(true) }
                         )
                     }
 
+                    // Flat Modern Pill Bottom Navigation Bar (no drop shadow, subtle hairline border)
                     FloatingBottomNavBar(
                         currentTab = currentTab,
                         onSelectTab = { vm.selectTab(it) },
@@ -213,24 +262,6 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
                 }
             }
         }
-
-        if (showSettings) {
-            SettingsBottomSheet(
-                settings = appData.settings,
-                connectionTestState = connectionTestState,
-                ttsTestState = ttsTestState,
-                availableModels = availableModels,
-                isLoadingModels = isLoadingModels,
-                onDismiss = { vm.openSettings(false) },
-                onPreviewPersona = { vm.previewPersona(it) },
-                onUpdateSettings = { vm.updateSettings(it) },
-                onTestConnection = { vm.testApiConnection() },
-                onTestVoice = { vm.testVoiceEngine() },
-                onFetchModels = { vm.fetchModels() },
-                onExportBackup = { exportLauncher.launch("orba_backup.json") },
-                onImportBackup = { importLauncher.launch(arrayOf("application/json", "*/*")) }
-            )
-        }
     }
 }
 
@@ -240,24 +271,21 @@ private fun FloatingBottomNavBar(
     onSelectTab: (AppTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = SurfaceCard,
-        shadowElevation = 10.dp,
-        modifier = modifier.fillMaxWidth()
+    val c = LocalOrbaColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(50))
+            .background(c.navBg)
+            .border(1.dp, c.line, RoundedCornerShape(50))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            NavItem(AppTab.HOME, Icons.Rounded.Home, currentTab == AppTab.HOME) { onSelectTab(AppTab.HOME) }
-            NavItem(AppTab.SPEAK, Icons.Rounded.GraphicEq, currentTab == AppTab.SPEAK) { onSelectTab(AppTab.SPEAK) }
-            NavItem(AppTab.VOCAB, Icons.Rounded.MenuBook, currentTab == AppTab.VOCAB) { onSelectTab(AppTab.VOCAB) }
-            NavItem(AppTab.PROGRESS, Icons.Rounded.ShowChart, currentTab == AppTab.PROGRESS) { onSelectTab(AppTab.PROGRESS) }
-        }
+        NavItem(AppTab.HOME, Icons.Rounded.Home, currentTab == AppTab.HOME, c) { onSelectTab(AppTab.HOME) }
+        NavItem(AppTab.SPEAK, Icons.Rounded.GraphicEq, currentTab == AppTab.SPEAK, c) { onSelectTab(AppTab.SPEAK) }
+        NavItem(AppTab.VOCAB, Icons.Rounded.MenuBook, currentTab == AppTab.VOCAB, c) { onSelectTab(AppTab.VOCAB) }
+        NavItem(AppTab.PROGRESS, Icons.Rounded.ShowChart, currentTab == AppTab.PROGRESS, c) { onSelectTab(AppTab.PROGRESS) }
     }
 }
 
@@ -266,13 +294,14 @@ private fun RowScope.NavItem(
     tab: AppTab,
     icon: ImageVector,
     selected: Boolean,
+    c: OrbaPalette,
     onClick: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(50))
-            .background(if (selected) SoftCoralBg else Color.Transparent)
+            .background(if (selected) c.accentSoft else Color.Transparent)
             .clickable { onClick() }
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -280,7 +309,7 @@ private fun RowScope.NavItem(
         Icon(
             imageVector = icon,
             contentDescription = tab.label,
-            tint = if (selected) AccentCoral else PrimaryDark,
+            tint = if (selected) c.accent else c.mute,
             modifier = Modifier.size(22.dp)
         )
         Spacer(Modifier.height(2.dp))
@@ -288,7 +317,7 @@ private fun RowScope.NavItem(
             text = tab.label,
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) AccentCoral else PrimaryDark
+            color = if (selected) c.accent else c.mute
         )
     }
 }

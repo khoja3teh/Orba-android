@@ -119,7 +119,9 @@ fun ConversationScreen(
     }
 
     fun hapticTick() {
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        if (settings.hapticsEnabled) {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
     }
 
     var showHistorySheet by remember { mutableStateOf(false) }

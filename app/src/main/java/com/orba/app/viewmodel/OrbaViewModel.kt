@@ -968,6 +968,19 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Created deck \"$clean\"")
     }
 
+
+    fun resetLocalData() {
+        autoListenJob?.cancel()
+        cancelPendingRequestSafely()
+        cancelTtsSafely()
+        speechEngine.stopSpeaking()
+        speechEngine.stopListening()
+        val fresh = AppData()
+        _appData.value = fresh
+        repository.save(fresh)
+        showToast("All local data has been reset")
+    }
+
     // ----------------- Backup & Restore -----------------
     fun buildExportJson(includeApiKey: Boolean = false): String {
         return repository.exportJson(_appData.value, includeApiKey = includeApiKey)

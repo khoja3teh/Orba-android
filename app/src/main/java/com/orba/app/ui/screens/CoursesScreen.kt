@@ -28,10 +28,12 @@ fun CoursesScreen(
     onBack: () -> Unit,
     onSelectLesson: (CourseLesson) -> Unit
 ) {
+    val c = LocalOrbaColors.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(WarmBackground)
+            .background(c.bg)
     ) {
         Row(
             modifier = Modifier
@@ -40,10 +42,10 @@ fun CoursesScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = c.ink)
             }
             Spacer(Modifier.width(6.dp))
-            Text("Courses", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Courses", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = c.ink)
         }
 
         LazyColumn(
@@ -55,40 +57,40 @@ fun CoursesScreen(
                 item {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "UNIT ${unit.number} • ${unit.level}",
+                            text = "UNIT ${unit.number} · ${unit.level}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = TextMuted,
+                            color = c.mute,
                             letterSpacing = 0.8.sp
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = unit.title,
-                            fontSize = 24.sp,
+                            fontSize = 23.sp,
                             fontWeight = FontWeight.Bold,
-                            color = PrimaryDark
+                            color = c.ink
                         )
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(14.dp))
 
                         unit.lessons.forEachIndexed { idx, lesson ->
                             val isDone = completedLessonIds.contains(lesson.id)
-                            val startOffset = if (idx % 2 == 0) 20.dp else 0.dp
+                            val startOffset = if (idx % 2 == 0) 16.dp else 0.dp
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = startOffset, bottom = 16.dp)
-                                    .clip(RoundedCornerShape(22.dp))
+                                    .padding(start = startOffset, bottom = 14.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(c.card)
                                     .clickable { onSelectLesson(lesson) }
-                                    .background(SurfaceCard)
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(64.dp)
+                                        .size(60.dp)
                                         .clip(CircleShape)
-                                        .background(if (isDone) Color(0xFF4CAF50) else AccentCoral),
+                                        .background(if (isDone) Color(0xFF22C55E) else c.accent),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (isDone) {
@@ -96,25 +98,25 @@ fun CoursesScreen(
                                             Icons.Rounded.Check,
                                             contentDescription = "Done",
                                             tint = Color.White,
-                                            modifier = Modifier.size(30.dp)
+                                            modifier = Modifier.size(28.dp)
                                         )
                                     } else {
-                                        Text(lesson.emoji, fontSize = 28.sp)
+                                        Text(lesson.emoji, fontSize = 26.sp)
                                     }
                                 }
                                 Spacer(Modifier.width(16.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = lesson.title,
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = PrimaryDark
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.ink
                                     )
                                     Spacer(Modifier.height(3.dp))
                                     Text(
                                         text = lesson.objective,
                                         fontSize = 13.sp,
-                                        color = TextMuted,
+                                        color = c.mute,
                                         lineHeight = 18.sp
                                     )
                                 }

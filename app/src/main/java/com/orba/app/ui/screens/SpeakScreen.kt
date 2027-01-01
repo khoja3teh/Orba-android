@@ -31,6 +31,7 @@ fun SpeakScreen(
     onStartScenario: (Scenario, Boolean) -> Unit,
     onStartCustom: (String, Boolean) -> Unit
 ) {
+    val c = LocalOrbaColors.current
     var isTutorTab by remember { mutableStateOf(false) }
     var customTopic by remember { mutableStateOf("") }
 
@@ -40,7 +41,6 @@ fun SpeakScreen(
             .verticalScroll(rememberScrollState())
             .padding(top = 16.dp)
     ) {
-        // Top Aloa-style Tab Header: Conversations | Tutor
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -52,101 +52,99 @@ fun SpeakScreen(
                 text = "Conversations",
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (!isTutorTab) PrimaryDark else Color(0xFFB5B3AD),
+                color = if (!isTutorTab) c.ink else c.mute.copy(alpha = 0.55f),
                 modifier = Modifier.clickable { isTutorTab = false }
             )
             Text(
                 text = "Tutor",
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (isTutorTab) PrimaryDark else Color(0xFFB5B3AD),
+                color = if (isTutorTab) c.ink else c.mute.copy(alpha = 0.55f),
                 modifier = Modifier.clickable { isTutorTab = true }
             )
         }
 
         if (isTutorTab) {
             Spacer(Modifier.height(10.dp))
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = SoftCoralBg,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.accentSoft)
+                    .padding(12.dp)
             ) {
                 Text(
-                    text = "Tutor Mode active: Orba will reply naturally AND give instant grammar & phrasing tips after every message.",
+                    text = "Tutor Mode active: Orba replies naturally and gives instant grammar & phrasing tips.",
                     fontSize = 13.sp,
-                    color = PrimaryDark,
-                    modifier = Modifier.padding(12.dp)
+                    color = c.ink
                 )
             }
         }
 
         Spacer(Modifier.height(22.dp))
 
-        // Create your own
         Text(
             text = "Create your own",
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = c.ink,
             modifier = Modifier.padding(horizontal = 20.dp)
         )
         Spacer(Modifier.height(10.dp))
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = SurfaceCard,
-            shadowElevation = 2.dp,
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(c.card)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = customTopic,
-                    onValueChange = { customTopic = it },
-                    placeholder = {
-                        Text(
-                            "Debating to leave a 0% tip after bad service...",
-                            fontSize = 14.sp,
-                            color = TextMuted
-                        )
+            OutlinedTextField(
+                value = customTopic,
+                onValueChange = { customTopic = it },
+                placeholder = {
+                    Text(
+                        "Debating a 0% tip after bad service...",
+                        fontSize = 14.sp,
+                        color = c.mute
+                    )
+                },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = c.ink,
+                    unfocusedTextColor = c.ink,
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(c.ink)
+                    .clickable {
+                        if (customTopic.isNotBlank()) {
+                            onStartCustom(customTopic, isTutorTab)
+                            customTopic = ""
+                        }
                     },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(PrimaryDark)
-                        .clickable {
-                            if (customTopic.isNotBlank()) {
-                                onStartCustom(customTopic, isTutorTab)
-                                customTopic = ""
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Start", tint = Color.White)
-                }
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "Start", tint = c.bg)
             }
         }
 
         Spacer(Modifier.height(24.dp))
 
-        // Featured Row
         Text(
             text = "Featured",
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = c.ink,
             modifier = Modifier.padding(horizontal = 20.dp)
         )
         Spacer(Modifier.height(12.dp))
@@ -161,13 +159,13 @@ fun SpeakScreen(
             }
         }
 
-        Spacer(Modifier.height(26.dp))
+        Spacer(Modifier.height(24.dp))
 
-        // Popular right now
         Text(
             text = "Popular right now 🔥",
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = c.ink,
             modifier = Modifier.padding(horizontal = 20.dp)
         )
         Spacer(Modifier.height(12.dp))
@@ -193,8 +191,8 @@ private fun ScenarioCard(
 ) {
     Box(
         modifier = Modifier
-            .width(220.dp)
-            .height(225.dp)
+            .width(216.dp)
+            .height(220.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(
                 Brush.linearGradient(
@@ -207,16 +205,14 @@ private fun ScenarioCard(
             .clickable { onClick() }
             .padding(16.dp)
     ) {
-        // Curated badge
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = Color.Black.copy(alpha = 0.28f),
-            modifier = Modifier.align(Alignment.TopStart)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .clip(RoundedCornerShape(50))
+                .background(Color.Black.copy(alpha = 0.28f))
+                .padding(horizontal = 10.dp, vertical = 5.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     Icons.Rounded.CheckCircle,
                     contentDescription = null,
@@ -228,14 +224,12 @@ private fun ScenarioCard(
             }
         }
 
-        // Big expressive emoji artwork
         Text(
             text = scenario.emoji,
-            fontSize = 58.sp,
+            fontSize = 56.sp,
             modifier = Modifier.align(Alignment.Center)
         )
 
-        // Bottom Title & Subtitle
         Column(modifier = Modifier.align(Alignment.BottomStart)) {
             Text(
                 text = scenario.title,

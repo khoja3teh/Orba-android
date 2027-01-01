@@ -239,6 +239,13 @@ enum class SttEngine(
     )
 }
 
+
+enum class AppAppearance(val displayName: String) {
+    LIGHT("Light"),
+    DARK("Dark"),
+    SYSTEM("System")
+}
+
 enum class AppTab(val label: String) {
     HOME("Home"),
     SPEAK("Speak"),
@@ -271,7 +278,12 @@ data class AppSettings(
     val handsfree: Boolean = true,
     val tutorModeDefault: Boolean = true,
     val speechSpeed: Float = 1.0f,
-    val userLevel: String = "Intermediate (B1)"
+    val userLevel: String = "Intermediate (B1)",
+    val userName: String = "Orba Learner",
+    val userSubtitle: String = "Daily English Practice",
+    val avatarColorHex: Long = 0xFF2F5BFF,
+    val appearance: AppAppearance = AppAppearance.SYSTEM,
+    val hapticsEnabled: Boolean = true
 ) {
     fun effectiveBaseUrl(): String {
         val trimmed = customBaseUrl.trim().trimEnd('/')
