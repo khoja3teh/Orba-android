@@ -53,6 +53,7 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
     val showSettings by vm.showSettingsSheet.collectAsState()
     val orbState by vm.orbState.collectAsState()
     val audioLevel by vm.speechEngine.audioLevel.collectAsState()
+    val vadHearingSpeech by vm.speechEngine.vadHearingSpeech.collectAsState()
     val partialTranscript by vm.speechEngine.partialText.collectAsState()
     val toastMsg by vm.toastMessage.collectAsState()
     val connectionTestState by vm.connectionTestState.collectAsState()
@@ -135,13 +136,14 @@ fun OrbaAppRoot(vm: OrbaViewModel = viewModel()) {
                     settings = appData.settings,
                     orbState = orbState,
                     audioLevel = audioLevel,
+                    vadHearingSpeech = vadHearingSpeech,
                     partialTranscript = partialTranscript,
                     onRequestMicAndListen = { requestMicAndListen() },
-                    onStopListening = { vm.stopVoiceInput() },
+                    onStopOrPauseListening = { vm.pauseOrStopVoiceInput() },
                     onSendTypedMessage = { vm.sendUserMessage(it) },
                     onReplay = { text, slow -> vm.replayMessage(text, slow) },
                     onTapWordToSave = { word, ctx -> vm.saveWordFromChat(word, ctx) },
-                    onToggleHandsfree = { enabled -> vm.updateSettings { it.copy(handsfree = enabled) } },
+                    onToggleHandsfree = { enabled -> vm.setHandsfreeInConversation(enabled) },
                     onEndConversation = { vm.endConversation() }
                 )
             }

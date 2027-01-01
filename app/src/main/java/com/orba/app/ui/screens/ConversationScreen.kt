@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -17,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.orba.app.model.AppSettings
@@ -35,9 +38,10 @@ fun ConversationScreen(
     settings: AppSettings,
     orbState: OrbState,
     audioLevel: Float,
+    vadHearingSpeech: Boolean,
     partialTranscript: String,
     onRequestMicAndListen: () -> Unit,
-    onStopListening: () -> Unit,
+    onStopOrPauseListening: () -> Unit,
     onSendTypedMessage: (String) -> Unit,
     onReplay: (String, Boolean) -> Unit,
     onTapWordToSave: (String, String) -> Unit,
@@ -45,12 +49,42 @@ fun ConversationScreen(
     onEndConversation: () -> Unit
 ) {
     val listState = rememberLazyListState()
+    var showTranscriptView by remember { mutableStateOf(!settings.handsfree) }
     var showKeyboardInput by remember { mutableStateOf(false) }
     var typedText by remember { mutableStateOf("") }
 
     LaunchedEffect(conversation.messages.size) {
-        if (conversation.messages.isNotEmpty()) {
+        if (showTranscriptView && conversation.messages.isNotEmpty()) {
             listState.animateScrollToItem(conversation.messages.lastIndex)
+        }
+    }
+
+    val statusLabel = when (orbState) {
+        OrbState.LISTENING -> {
+            if (settings.sttEngine == SttEngine.GROQ_WHISPER) {
+                if (settings.handsfree) {
+                    if (vadHearingSpeech) "Hearing you... (auto-sends when you pause)" else "Listening... Just speak!"
+                } else {
+                    "Recording (Whisper)... Tap Stop to send"
+                }
+            } else if (partialTranscript.isNotBlank()) {
+                "\"$partialTranscript\""
+            } else if (settings.handsfree) {
+                "Listening... Just speak!"
+            } else {
+                "Listening..."
+            }
+        }
+        OrbState.THINKING -> "Thinking..."
+        OrbState.SPEAKING -> "Speaking... (Tap Orb to interrupt)"
+        OrbState.IDLE -> {
+            if (settings.handsfree && conversation.handsfreePaused) {
+                "Handsfree paused — Tap Orb or Mic to resume"
+            } else if (settings.handsfree) {
+                "Handsfree ready — Tap Orb to talk now"
+            } else {
+                "Tap mic or Orb to speak"
+            }
         }
     }
 
@@ -63,7 +97,7 @@ fun ConversationScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onEndConversation) {
@@ -72,16 +106,24 @@ fun ConversationScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = conversation.title,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
-                val voiceTag = if (settings.ttsEngine == TtsEngine.GROQ_ORPHEUS) "Orpheus Voice" else if (settings.ttsEngine == TtsEngine.OPENAI_TTS) "Cloud Voice" else "Device Voice"
+                val voiceTag = if (settings.ttsEngine == TtsEngine.GROQ_ORPHEUS) "Orpheus" else if (settings.ttsEngine == TtsEngine.OPENAI_TTS) "Cloud" else "Device"
+                val sttTag = if (settings.sttEngine == SttEngine.GROQ_WHISPER) "Whisper" else "Android"
                 Text(
-                    text = "${settings.persona.displayName} • $voiceTag • ${if (conversation.isTutorMode) "Tutor" else "Chat"}",
+                    text = "${settings.persona.displayName} • $voiceTag • $sttTag",
                     fontSize = 11.sp,
                     color = TextMuted,
                     maxLines = 1
+                )
+            }
+            IconButton(onClick = { showTranscriptView = !showTranscriptView }) {
+                Icon(
+                    imageVector = if (showTranscriptView) Icons.Rounded.GraphicEq else Icons.Rounded.ChatBubbleOutline,
+                    contentDescription = "Switch View",
+                    tint = PrimaryDark
                 )
             }
             FilterChip(
@@ -89,46 +131,9 @@ fun ConversationScreen(
                 onClick = { onToggleHandsfree(!settings.handsfree) },
                 label = { Text("Handsfree", fontSize = 11.sp) },
                 leadingIcon = {
-                    Icon(Icons.Rounded.HeadsetMic, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.HeadsetMic, contentDescription = null, modifier = Modifier.size(15.dp))
                 }
             )
-        }
-
-        // Compact Animated Orb Header
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                AloaOrb(
-                    persona = settings.persona,
-                    orbState = orbState,
-                    audioLevel = audioLevel,
-                    size = 112.dp,
-                    onClick = {
-                        if (orbState == OrbState.LISTENING) onStopListening() else onRequestMicAndListen()
-                    }
-                )
-                Text(
-                    text = when (orbState) {
-                        OrbState.LISTENING -> {
-                            if (settings.sttEngine == SttEngine.GROQ_WHISPER) {
-                                "Recording (Whisper)... Tap Stop to send"
-                            } else if (partialTranscript.isNotBlank()) {
-                                "\"$partialTranscript\""
-                            } else {
-                                "Listening..."
-                            }
-                        }
-                        OrbState.THINKING -> "Thinking..."
-                        OrbState.SPEAKING -> "Speaking..."
-                        OrbState.IDLE -> "Tap mic or Orb to speak • Tap any word to save"
-                    },
-                    fontSize = 12.sp,
-                    color = if (orbState == OrbState.LISTENING) AccentCoral else TextMuted,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
-                )
-            }
         }
 
         // Error/Status banner
@@ -138,7 +143,7 @@ fun ConversationScreen(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 Text(
                     text = conversation.statusBanner,
@@ -149,21 +154,187 @@ fun ConversationScreen(
             }
         }
 
-        // Chat Transcript
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            items(conversation.messages, key = { it.id }) { msg ->
-                ChatBubbleItem(
-                    message = msg,
-                    onReplay = onReplay,
-                    onTapWord = { word -> onTapWordToSave(word, msg.text) }
+        if (!showTranscriptView) {
+            // ================= LIVE VOICE CALL VIEW (Aloa Face-to-Face Feel) =================
+            val lastAiMsg = conversation.messages.lastOrNull { !it.isUser }
+            val lastUserMsg = conversation.messages.lastOrNull { it.isUser }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                AloaOrb(
+                    persona = settings.persona,
+                    orbState = orbState,
+                    audioLevel = audioLevel,
+                    size = 220.dp,
+                    onClick = {
+                        if (orbState == OrbState.LISTENING) onStopOrPauseListening() else onRequestMicAndListen()
+                    }
                 )
+
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (orbState == OrbState.LISTENING) SoftCoralBg else SoftGrayCard
+                ) {
+                    Text(
+                        text = statusLabel,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (orbState == OrbState.LISTENING) AccentCoral else PrimaryDark,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+
+                Spacer(Modifier.height(22.dp))
+
+                // Latest Spoken Subtitle Card (tap any word to save!)
+                if (lastAiMsg != null) {
+                    val cleanSub = remember(lastAiMsg.text) {
+                        lastAiMsg.text.replace(Regex("\\[[^\\]]+\\]"), "").replace(Regex("\\s+"), " ").trim()
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = SurfaceCard,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                cleanSub.split(" ").filter { it.isNotBlank() }.forEach { token ->
+                                    Text(
+                                        text = token,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = PrimaryDark,
+                                        lineHeight = 25.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onTapWordToSave(token, lastAiMsg.text) }
+                                            .padding(horizontal = 1.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(SoftGrayCard)
+                                        .clickable { onReplay(lastAiMsg.text, false) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.VolumeUp, contentDescription = "Replay", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Replay", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(SoftGrayCard)
+                                        .clickable { onReplay(lastAiMsg.text, true) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.SlowMotionVideo, contentDescription = "Slow", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("0.7x", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Latest Tutor Tip right below (compact)
+                if (lastUserMsg != null && !lastUserMsg.tutorFeedback.isNullOrBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFFE8F5E9),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                Icons.Rounded.TipsAndUpdates,
+                                contentDescription = null,
+                                tint = Color(0xFF2E7D32),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = lastUserMsg.tutorFeedback,
+                                fontSize = 12.sp,
+                                color = Color(0xFF1B5E20),
+                                lineHeight = 17.sp
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+            }
+        } else {
+            // ================= TRANSCRIPT CHAT VIEW =================
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    AloaOrb(
+                        persona = settings.persona,
+                        orbState = orbState,
+                        audioLevel = audioLevel,
+                        size = 104.dp,
+                        onClick = {
+                            if (orbState == OrbState.LISTENING) onStopOrPauseListening() else onRequestMicAndListen()
+                        }
+                    )
+                    Text(
+                        text = statusLabel,
+                        fontSize = 12.sp,
+                        color = if (orbState == OrbState.LISTENING) AccentCoral else TextMuted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(conversation.messages, key = { it.id }) { msg ->
+                    ChatBubbleItem(
+                        message = msg,
+                        onReplay = onReplay,
+                        onTapWord = { word -> onTapWordToSave(word, msg.text) }
+                    )
+                }
             }
         }
 
@@ -216,7 +387,10 @@ fun ConversationScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = { showKeyboardInput = true },
+                        onClick = {
+                            showTranscriptView = true
+                            showKeyboardInput = true
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
@@ -225,7 +399,7 @@ fun ConversationScreen(
                         Icon(Icons.Rounded.Keyboard, contentDescription = "Type")
                     }
 
-                    // Primary Mic / Stop Button
+                    // Primary Mic / Pause / Stop Button
                     val isListening = orbState == OrbState.LISTENING
                     Box(
                         modifier = Modifier
@@ -233,12 +407,16 @@ fun ConversationScreen(
                             .clip(CircleShape)
                             .background(if (isListening) AccentCoral else PrimaryDark)
                             .clickable {
-                                if (isListening) onStopListening() else onRequestMicAndListen()
+                                if (isListening) onStopOrPauseListening() else onRequestMicAndListen()
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            imageVector = when {
+                                isListening && settings.handsfree -> Icons.Rounded.Pause
+                                isListening -> Icons.Rounded.Stop
+                                else -> Icons.Rounded.Mic
+                            },
                             contentDescription = "Speak",
                             tint = Color.White,
                             modifier = Modifier.size(30.dp)

@@ -1,6 +1,7 @@
 package com.orba.app.viewmodel
 
 import android.app.Application
+import android.speech.SpeechRecognizer
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.orba.app.data.LocalRepository
@@ -8,6 +9,7 @@ import com.orba.app.model.*
 import com.orba.app.network.AiClient
 import com.orba.app.speech.SpeechEngine
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
@@ -22,6 +24,7 @@ data class ActiveConversation(
     val startedAt: Long = System.currentTimeMillis(),
     val messages: List<ChatMessage> = emptyList(),
     val isThinking: Boolean = false,
+    val handsfreePaused: Boolean = false,
     val statusBanner: String? = null
 )
 
@@ -63,6 +66,8 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isSynthesizingAudio = MutableStateFlow(false)
     private var ttsJob: Job? = null
+    private var autoListenJob: Job? = null
+    private var consecutiveServerErrors = 0
 
     val orbState: StateFlow<OrbState> = combine(
         speechEngine.isListening,
@@ -106,6 +111,21 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         val updated = _appData.value.copy(settings = transform(_appData.value.settings))
         _appData.value = updated
         repository.save(updated)
+    }
+
+    fun setHandsfreeInConversation(enabled: Boolean) {
+        updateSettings { it.copy(handsfree = enabled) }
+        val conv = _activeConversation.value ?: return
+        if (enabled) {
+            _activeConversation.value = conv.copy(handsfreePaused = false, statusBanner = null)
+            if (orbState.value == OrbState.IDLE) {
+                scheduleHandsfreeListen(250L)
+            }
+        } else {
+            autoListenJob?.cancel()
+            _activeConversation.value = conv.copy(handsfreePaused = false)
+            speechEngine.stopListening()
+        }
     }
 
     fun previewPersona(persona: PersonaId) {
@@ -158,6 +178,28 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun scheduleHandsfreeListen(delayMs: Long = 450L) {
+        autoListenJob?.cancel()
+        val settings = _appData.value.settings
+        val conv = _activeConversation.value ?: return
+        if (!settings.handsfree || conv.handsfreePaused) return
+
+        autoListenJob = viewModelScope.launch {
+            delay(delayMs)
+            val latestConv = _activeConversation.value ?: return@launch
+            val latestSettings = _appData.value.settings
+            if (latestSettings.handsfree &&
+                !latestConv.handsfreePaused &&
+                !latestConv.isThinking &&
+                !_isSynthesizingAudio.value &&
+                !speechEngine.isSpeaking.value &&
+                !speechEngine.isListening.value
+            ) {
+                startVoiceInput(isAutoHandsfree = true)
+            }
+        }
+    }
+
     private fun speakWithEngine(
         text: String,
         persona: PersonaId,
@@ -166,6 +208,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         onDone: (() -> Unit)? = null
     ) {
         ttsJob?.cancel()
+        autoListenJob?.cancel()
         speechEngine.stopSpeaking()
 
         val settings = _appData.value.settings
@@ -188,7 +231,6 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
             _isSynthesizingAudio.value = true
             val ext = if (settings.ttsEngine == TtsEngine.GROQ_ORPHEUS) "wav" else "mp3"
             val outFile = File(appContext.cacheDir, "orba_tts_${System.currentTimeMillis()}.$ext")
-            // Clean old cached tts files
             appContext.cacheDir.listFiles { f -> f.name.startsWith("orba_tts_") }?.forEach { old ->
                 if (old.name != outFile.name) old.delete()
             }
@@ -278,25 +320,28 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         isTutorMode: Boolean,
         lessonId: String?
     ) {
+        consecutiveServerErrors = 0
         val initialMsg = ChatMessage(isUser = false, text = openingLine)
         _activeConversation.value = ActiveConversation(
             title = title,
             scenarioContext = scenarioContext,
             isTutorMode = isTutorMode,
             lessonId = lessonId,
+            handsfreePaused = false,
             messages = listOf(initialMsg)
         )
         val settings = _appData.value.settings
         speakWithEngine(openingLine, settings.persona, slow = false) {
-            if (settings.handsfree && settings.sttEngine == SttEngine.ANDROID_NATIVE && _activeConversation.value != null) {
-                startVoiceInput()
-            }
+            scheduleHandsfreeListen(450L)
         }
     }
 
-    fun startVoiceInput() {
+    fun startVoiceInput(isAutoHandsfree: Boolean = false) {
         val conv = _activeConversation.value ?: return
-        _activeConversation.value = conv.copy(statusBanner = null)
+        autoListenJob?.cancel()
+        if (!isAutoHandsfree) {
+            _activeConversation.value = conv.copy(handsfreePaused = false, statusBanner = null)
+        }
         ttsJob?.cancel()
         speechEngine.stopSpeaking()
 
@@ -305,6 +350,13 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
             val recFile = File(appContext.cacheDir, "orba_whisper_in.m4a")
             speechEngine.startRecordingForWhisper(
                 outputFile = recFile,
+                autoStopOnSilence = settings.handsfree,
+                onAutoStop = { recordedFile ->
+                    transcribeAndSendWhisperFile(recordedFile)
+                },
+                onSilenceRestart = {
+                    scheduleHandsfreeListen(200L)
+                },
                 onError = { err ->
                     _activeConversation.value = _activeConversation.value?.copy(statusBanner = err)
                 }
@@ -312,43 +364,123 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             speechEngine.startListening(
                 onResult = { spokenText ->
+                    consecutiveServerErrors = 0
                     sendUserMessage(spokenText)
                 },
-                onError = { err ->
-                    _activeConversation.value = _activeConversation.value?.copy(statusBanner = err)
+                onError = { code, err ->
+                    handleAndroidSttError(code, err)
                 }
             )
         }
     }
 
-    fun stopVoiceInput() {
+    private fun handleAndroidSttError(code: Int, err: String) {
+        val conv = _activeConversation.value ?: return
         val settings = _appData.value.settings
+
+        if (!settings.handsfree || conv.handsfreePaused) {
+            _activeConversation.value = conv.copy(statusBanner = err)
+            return
+        }
+
+        // In Handsfree mode, seamlessly recover from silence/no-match/server disconnects!
+        when (code) {
+            SpeechRecognizer.ERROR_NO_MATCH,
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                consecutiveServerErrors = 0
+                scheduleHandsfreeListen(300L)
+            }
+            11, // ERROR_SERVER_DISCONNECTED
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+            SpeechRecognizer.ERROR_CLIENT,
+            SpeechRecognizer.ERROR_NETWORK,
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
+                consecutiveServerErrors++
+                // If Google Speech keeps disconnecting (code 11) and user has a Groq key,
+                // automatically switch to Groq Whisper VAD so Handsfree becomes rock-solid!
+                val canAutoSwitchToWhisper = consecutiveServerErrors >= 2 &&
+                    settings.effectiveTtsApiKey().isNotBlank() &&
+                    (settings.provider == AiProvider.GROQ || settings.ttsEngine == TtsEngine.GROQ_ORPHEUS)
+
+                if (canAutoSwitchToWhisper) {
+                    consecutiveServerErrors = 0
+                    updateSettings { it.copy(sttEngine = SttEngine.GROQ_WHISPER) }
+                    showToast("Switched to Groq Whisper Handsfree (fixes Android code 11)")
+                    _activeConversation.value = conv.copy(statusBanner = null)
+                    scheduleHandsfreeListen(350L)
+                } else {
+                    val backoff = (750L * consecutiveServerErrors).coerceAtMost(2200L)
+                    scheduleHandsfreeListen(backoff)
+                }
+            }
+            else -> {
+                _activeConversation.value = conv.copy(statusBanner = err)
+            }
+        }
+    }
+
+    fun pauseOrStopVoiceInput() {
+        autoListenJob?.cancel()
+        val settings = _appData.value.settings
+        val conv = _activeConversation.value
+
         if (settings.sttEngine == SttEngine.GROQ_WHISPER) {
+            val wasHearingSpeech = speechEngine.vadHearingSpeech.value
             val recorded = speechEngine.stopRecordingForWhisper()
-            if (recorded == null) {
-                _activeConversation.value = _activeConversation.value?.copy(statusBanner = "Recording too short. Try again.")
+            if (settings.handsfree && !wasHearingSpeech) {
+                // User tapped Stop while silent in Handsfree -> pause Handsfree instead of sending noise
+                recorded?.delete()
+                if (conv != null) {
+                    _activeConversation.value = conv.copy(handsfreePaused = true, statusBanner = null)
+                }
                 return
             }
-            val conv = _activeConversation.value ?: return
-            _activeConversation.value = conv.copy(isThinking = true, statusBanner = null)
-            viewModelScope.launch {
-                val res = aiClient.transcribeWhisper(settings, recorded)
-                recorded.delete()
-                res.fold(
-                    onSuccess = { transcript ->
-                        _activeConversation.value = _activeConversation.value?.copy(isThinking = false)
-                        sendUserMessage(transcript)
-                    },
-                    onFailure = { err ->
-                        _activeConversation.value = _activeConversation.value?.copy(
-                            isThinking = false,
-                            statusBanner = err.message ?: "Whisper transcription failed."
-                        )
-                    }
+            if (recorded != null) {
+                transcribeAndSendWhisperFile(recorded)
+            } else if (conv != null) {
+                _activeConversation.value = conv.copy(
+                    handsfreePaused = settings.handsfree,
+                    statusBanner = if (settings.handsfree) null else "Recording too short. Try again."
                 )
             }
         } else {
             speechEngine.stopListening()
+            if (conv != null && settings.handsfree) {
+                _activeConversation.value = conv.copy(handsfreePaused = true, statusBanner = null)
+            }
+        }
+    }
+
+    private fun transcribeAndSendWhisperFile(recorded: File) {
+        val conv = _activeConversation.value ?: return
+        val settings = _appData.value.settings
+        _activeConversation.value = conv.copy(isThinking = true, statusBanner = null)
+
+        viewModelScope.launch {
+            val res = aiClient.transcribeWhisper(settings, recorded)
+            recorded.delete()
+            res.fold(
+                onSuccess = { transcript ->
+                    val cleaned = transcript.trim()
+                    val isLikelyNoise = cleaned.length < 2 ||
+                        cleaned.equals("thank you.", ignoreCase = true) && !speechEngine.vadHearingSpeech.value
+                    _activeConversation.value = _activeConversation.value?.copy(isThinking = false)
+                    if (isLikelyNoise && settings.handsfree) {
+                        scheduleHandsfreeListen(350L)
+                    } else {
+                        sendUserMessage(cleaned)
+                    }
+                },
+                onFailure = { err ->
+                    _activeConversation.value = _activeConversation.value?.copy(
+                        isThinking = false,
+                        statusBanner = if (settings.handsfree) null else (err.message ?: "Whisper transcription failed.")
+                    )
+                    if (settings.handsfree) {
+                        scheduleHandsfreeListen(900L)
+                    }
+                }
+            )
         }
     }
 
@@ -357,6 +489,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
         val conv = _activeConversation.value ?: return
         if (trimmed.isEmpty() || conv.isThinking) return
 
+        autoListenJob?.cancel()
         ttsJob?.cancel()
         speechEngine.stopSpeaking()
 
@@ -395,9 +528,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
                     )
 
                     speakWithEngine(reply.replyText, settings.persona, slow = false) {
-                        if (settings.handsfree && settings.sttEngine == SttEngine.ANDROID_NATIVE && _activeConversation.value != null) {
-                            startVoiceInput()
-                        }
+                        scheduleHandsfreeListen(450L)
                     }
                 },
                 onFailure = { err ->
@@ -415,6 +546,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun endConversation() {
+        autoListenJob?.cancel()
         ttsJob?.cancel()
         _isSynthesizingAudio.value = false
         speechEngine.stopSpeaking()
@@ -577,6 +709,7 @@ class OrbaViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        autoListenJob?.cancel()
         ttsJob?.cancel()
         speechEngine.shutdown()
     }

@@ -124,7 +124,7 @@ enum class SttEngine(
     ),
     GROQ_WHISPER(
         displayName = "Groq Whisper (whisper-large-v3-turbo)",
-        subtitle = "Tap Mic to record & Stop to send; very accurate"
+        subtitle = "Auto-detects silence in Handsfree! Best fix for Android code 11"
     )
 }
 
